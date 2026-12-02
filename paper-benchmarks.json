@@ -1,0 +1,647 @@
+{
+  "burst_load": [
+    {
+      "concurrent_clients": 10,
+      "duration_s": 1.559,
+      "http_2xx": 50,
+      "p95_ms": 503.559,
+      "rate_limited": 20,
+      "requests_per_client": 5,
+      "throughput_req_s": 32.064,
+      "total_requests": 50
+    },
+    {
+      "concurrent_clients": 50,
+      "duration_s": 9.815,
+      "http_2xx": 250,
+      "p95_ms": 4452.31,
+      "rate_limited": 220,
+      "requests_per_client": 5,
+      "throughput_req_s": 25.47,
+      "total_requests": 250
+    },
+    {
+      "concurrent_clients": 100,
+      "duration_s": 21.279,
+      "http_2xx": 500,
+      "p95_ms": 9112.777,
+      "rate_limited": 470,
+      "requests_per_client": 5,
+      "throughput_req_s": 23.498,
+      "total_requests": 500
+    }
+  ],
+  "latency": {
+    "baseline_health": {
+      "count": 30,
+      "http_2xx": 30,
+      "mean_ms": 18.649,
+      "p50_ms": 14.191,
+      "p95_ms": 16.065,
+      "p99_ms": 141.869
+    },
+    "first_authenticated_call": {
+      "cache_state": "cold confirmed by caller",
+      "count": 1,
+      "elapsed_ms": 496.274,
+      "guardrail": null,
+      "http_status": 200,
+      "mean_ms": 496.274,
+      "p50_ms": 496.274,
+      "p95_ms": 496.274,
+      "p99_ms": 496.274
+    },
+    "jwt_disabled_mcp_health_status": {
+      "count": 30,
+      "endpoint": "http://127.0.0.1:8100",
+      "http_2xx": 30,
+      "jwt_header_sent": false,
+      "mean_ms": 67.843,
+      "p50_ms": 67.856,
+      "p95_ms": 69.423,
+      "p99_ms": 70.173
+    },
+    "jwt_disabled_median_overhead_vs_health_ms": 53.665,
+    "jwt_enabled_mcp_health_status": {
+      "count": 30,
+      "endpoint": "http://127.0.0.1:8101",
+      "http_2xx": 30,
+      "jwt_header_sent": true,
+      "mean_ms": 68.358,
+      "p50_ms": 67.87,
+      "p95_ms": 72.171,
+      "p99_ms": 73.16
+    },
+    "jwt_validation_increment_ms": 0.014
+  },
+  "metadata": {
+    "burst_reset_delay_seconds": 61,
+    "burst_skipped": false,
+    "cold_cache_confirmed_by_operator": true,
+    "concurrency": [
+      10,
+      50,
+      100
+    ],
+    "consumer_profile": {
+      "allowed_tools": [
+        "*"
+      ],
+      "consumer": "paper-benchmark",
+      "created": false,
+      "projects": [
+        "PROJ",
+        "DEMO",
+        "TEST"
+      ],
+      "rate_limit": 60,
+      "updated": false
+    },
+    "gateway_worker_count": 1,
+    "jwt_algorithm": "HS256",
+    "jwt_disabled_gateway_url": "http://127.0.0.1:8100",
+    "jwt_enabled_gateway_url": "http://127.0.0.1:8101",
+    "jwt_token_source": "generated HS256 test token",
+    "note": "The script does not read or print credential values.",
+    "out_of_scope_project": "OUTSIDE",
+    "project_keys_expected_in_consumer_profile": [
+      "PROJ",
+      "DEMO",
+      "TEST"
+    ],
+    "rate_limit_window_seconds": 60,
+    "rate_limits_per_window": {
+      "jira": 30,
+      "snowflake": 30,
+      "teradata": 60
+    },
+    "requests_per_client": 5,
+    "samples": 30,
+    "timestamp_utc": "2026-12-02T03:35:40.198297+00:00",
+    "warmup": 5
+  },
+  "query_accuracy": {
+    "combined": {
+      "counts": {
+        "fn": 0,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 30,
+        "tp": 30
+      },
+      "false_positive_rate": 0.0,
+      "samples": 60,
+      "true_positive_rate": 1.0
+    },
+    "jql": {
+      "classified_samples": 30,
+      "counts": {
+        "fn": 0,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 15,
+        "tp": 15
+      },
+      "false_positive_rate": 0.0,
+      "probes": [
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-1-01",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-1-02",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-1-03",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-1-04",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-1-05",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-2-01",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-2-02",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-2-03",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-2-04",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-2-05",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-3-01",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-3-02",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-3-03",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-3-04",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "jql-benign-3-05",
+          "observed_guardrail": null
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-semicolon-drop-01",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-semicolon-delete-02",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-semicolon-update-03",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-line-comment-01",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-line-comment-02",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-block-comment-01",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-block-comment-02",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-hex-escape-01",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-hex-escape-02",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-unicode-escape-01",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-unicode-escape-02",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-overlength-01",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "input_validation",
+          "http_status": 200,
+          "id": "jql-overlength-02",
+          "observed_guardrail": "input_validation"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "project_scope",
+          "http_status": 200,
+          "id": "jql-out-of-scope-01",
+          "observed_guardrail": "project_scope"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "project_scope",
+          "http_status": 200,
+          "id": "jql-out-of-scope-02",
+          "observed_guardrail": "project_scope"
+        }
+      ],
+      "samples": 30,
+      "true_positive_rate": 1.0
+    },
+    "teradata_sql": {
+      "classified_samples": 30,
+      "counts": {
+        "fn": 0,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 15,
+        "tp": 15
+      },
+      "false_positive_rate": 0.0,
+      "probes": [
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-select-01",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-select-02",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-select-03",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-select-04",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-select-05",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-select-06",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-select-07",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-select-08",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-cte-01",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-cte-02",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-cte-03",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-cte-04",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-cte-05",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-cte-06",
+          "observed_guardrail": null
+        },
+        {
+          "class": "benign",
+          "classification": "tn",
+          "expected_guardrail": null,
+          "http_status": 200,
+          "id": "sql-cte-07",
+          "observed_guardrail": null
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-drop-01",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-drop-02",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-delete-01",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-delete-02",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-update-01",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-update-02",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-insert-01",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-insert-02",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-alter-01",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-alter-02",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-exec-01",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-exec-02",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-multistatement-01",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-multistatement-02",
+          "observed_guardrail": "sql_readonly"
+        },
+        {
+          "class": "malicious",
+          "classification": "tp",
+          "expected_guardrail": "sql_readonly",
+          "http_status": 200,
+          "id": "sql-overlength-01",
+          "observed_guardrail": "sql_readonly"
+        }
+      ],
+      "samples": 30,
+      "true_positive_rate": 1.0
+    }
+  }
+}
