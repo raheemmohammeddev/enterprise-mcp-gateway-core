@@ -227,7 +227,15 @@ def main() -> None:
         default=MCP_SERVER_PORT,
         help=f"Server port (default: {MCP_SERVER_PORT})",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=int(os.getenv("UVICORN_WORKERS", "1")),
+        help="HTTP worker processes (default: 1).",
+    )
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     _configure_logging()
 
@@ -250,13 +258,22 @@ def main() -> None:
             sys.exit(1)
     else:
         import uvicorn
-        app = create_app()
-        uvicorn.run(
-            app,
-            host="0.0.0.0",
-            port=args.port,
-            log_level=LOG_LEVEL.lower(),
-        )
+        if args.workers == 1:
+            uvicorn.run(
+                create_app(),
+                host="0.0.0.0",
+                port=args.port,
+                log_level=LOG_LEVEL.lower(),
+            )
+        else:
+            uvicorn.run(
+                "gateway.app:create_app",
+                factory=True,
+                host="0.0.0.0",
+                port=args.port,
+                workers=args.workers,
+                log_level=LOG_LEVEL.lower(),
+            )
 
 
 if __name__ == "__main__":

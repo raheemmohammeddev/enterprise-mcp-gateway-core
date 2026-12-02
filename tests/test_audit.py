@@ -5,8 +5,10 @@ Tests credential fingerprinting, log sanitization, and result summarization.
 """
 
 
+import gateway.audit.loggers as audit_module
 from gateway.audit.loggers import (
     _summarize_result,
+    _write_audit_entry,
     redact_for_log,
     secret_fingerprint,
 )
@@ -126,3 +128,14 @@ class TestSummarizeResult:
         summary = _summarize_result(result)
         assert summary["error"] == "jira_timeout"
         assert summary["message"] == "Request timed out"
+
+
+def test_strict_audit_mode_raises_when_persistence_is_unavailable(monkeypatch):
+    monkeypatch.setattr(audit_module, "_audit_disabled", False)
+    monkeypatch.setattr(audit_module, "STRICT_AUDIT_MODE", True)
+    monkeypatch.setattr("gateway.config.db.get_db", lambda: None)
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="Audit persistence is unavailable"):
+        _write_audit_entry("audit", {"tool": "test"})

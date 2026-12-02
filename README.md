@@ -91,8 +91,13 @@ Rate counters are held in process memory. Limits apply independently per gateway
 | `RATE_LIMIT_JIRA` | `30` | Jira calls per process and window |
 | `RATE_LIMIT_TERADATA` | `20` | Teradata calls per process and window |
 | `RATE_LIMIT_SNOWFLAKE` | `30` | Snowflake calls per process and window |
+| `RATE_LIMIT_BACKEND` | `memory` | `memory` or optional shared `redis` backend |
+| `TOOL_REGISTRY_FAIL_CLOSED` | `true` | Deny tools absent from or unverifiable in the registry |
+| `STRICT_AUDIT_MODE` | `false` | Raise when audit persistence fails |
+| `SQL_ALLOWED_TABLES` | empty | Comma-separated SQL table allowlist |
+| `SQL_ALLOWED_IDENTIFIERS` | empty | Comma-separated SQL column allowlist |
 | `SNOWFLAKE_ENABLED` | `true` | Register Snowflake tools |
-| `JIRA_BASE_URL` | `https://jira.example.com` | Jira REST API base URL |
+| `JIRA_BASE_URL` | `http://127.0.0.1:8765` | Jira REST API or local benchmark mock URL |
 | `JIRA_PAT` | empty | Jira bearer token |
 | `SNOWFLAKE_ACCOUNT` | empty | Account identifier |
 | `SNOWFLAKE_USER` | empty | Service user |
@@ -106,19 +111,36 @@ Rate counters are held in process memory. Limits apply independently per gateway
 
 ## Benchmarking
 
-The asynchronous benchmark harness measures public health latency, JWT-disabled and JWT-enabled MCP latency, query-guardrail classifications, and concurrent Jira burst behavior. It creates or reuses a local `paper-benchmark` consumer with tool access `['*']`, projects `PROJ`, `DEMO`, and `TEST`, and a rate limit of 60. It signs a short-lived HS256 token using the configured JWT secret when `--generate-jwt` is selected.
+The benchmark harness defaults to 200 steady-state samples after 20 warm-ups, builds 123 JQL and 130 SQL probes, computes TP/FN/FP/TN and stage ablation, and supports a local HTTP mock. An offline validator-only run needs no database or gateway:
 
-Use a separate gateway instance with JWT enabled for `--jwt-url`. For example, when the main gateway listens on port 8100, configure an additional instance on port 8101 with `JWT_AUTH_ENABLED=true`, `JWT_ALGORITHMS=HS256`, and `JWT_REQUIRED_CONSUMER_TYPES=rest-api`.
+```powershell
+.\.venv\Scripts\python.exe scripts\run_paper_benchmarks.py `
+  --offline-guardrails `
+  --output paper-benchmarks.json
+```
+
+End-to-end runs use separate raw, JWT-disabled, and JWT-enabled MCP URLs. By default, the harness creates or reuses a `paper-benchmark` consumer and active tool records in the configured local database. For an isolated benchmark without MongoDB, set `MCP_BENCHMARK_LOCAL_REGISTRY=true` before starting the gateway processes and the harness, and launch the gateways with `benchmarks.local_benchmark_apps:gateway_app --factory`. This benchmark-only adapter seeds process-local consumer and tool records; it does not change production registry behavior. Set `JIRA_BASE_URL=http://127.0.0.1:8765` and `TERADATA_MCP_URL=http://127.0.0.1:8765/mcp` before starting gateway processes; `--mock-backend` runs the deterministic mock on that port for the duration of the benchmark.
+
+Use separate gateway instances for the JWT-disabled and JWT-enabled paths. Start each measured gateway with the worker count you intend to report (for example `--workers 4`); the app CLI and Uvicorn factory mode support multiple workers. Configure the JWT instance with `JWT_AUTH_ENABLED=true`, `JWT_ALGORITHMS=HS256`, and `JWT_REQUIRED_CONSUMER_TYPES=rest-api`.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_paper_benchmarks.py `
   --url http://127.0.0.1:8100 `
+  --raw-url http://127.0.0.1:8102 `
   --jwt-url http://127.0.0.1:8101 `
   --generate-jwt `
-  --cold-cache-confirmed `
-  --output paper-benchmarks.json
+  --cold-start-url http://127.0.0.1:8103 `
+  --cold-start-restarts 10 `
+  --gateway-workers 4 `
+  --requests-per-client 1 `
+  --concurrency 10 50 100 `
+  --burst-reset-delay 1 `
+  --timeout 60 `
+  --mock-backend `
+  --output paper-benchmarks.json `
+  --cold-start-command .\.venv\Scripts\python.exe -m uvicorn benchmarks.local_benchmark_apps:gateway_app --factory --host 127.0.0.1 --port 8103 --workers 1
 ```
 
-The query and burst phases contact configured backends. Use `--skip-query-probes` and `--skip-burst` for an authentication-only smoke check. A cold first-call result is valid only immediately after restarting the JWT-disabled gateway. Burst tiers wait out the configured rate window between concurrency levels.
+The cold-start command option consumes the remainder of the command line, so keep it last. It must target a dedicated port that is not already in use; the harness starts and stops it ten times. Use one worker for the cold-start command on Windows so termination leaves no worker subprocesses behind. Use `--skip-query-probes` and `--skip-burst` for an authentication-only smoke check. Burst tiers use a fresh HTTP connection pool per tier. Redis cluster-wide limit tests require `pip install .[redis]` and `RATE_LIMIT_BACKEND=redis`.
 
 See [docs/Gateway_MCP_Technical_Paper.md](docs/Gateway_MCP_Technical_Paper.md) for the architecture and evaluation framework.

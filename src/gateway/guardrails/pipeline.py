@@ -1,9 +1,9 @@
 """
-Enterprise MCP Gateway - Seven-Step Composable Security Guardrail Pipeline.
+MCP Gateway - Seven-Stage, Eight-Check Composable Security Pipeline.
 
 Every MCP tool invocation passes through enforce_guardrails(), which runs
-7 independent checks in sequence. Each check returns None (pass) or a
-structured error dict (block).
+8 independent checks in sequence, grouped into 7 policy stages. Each check
+returns None (pass) or a structured error dict (block).
 
 Guardrail 0: Tool Active Check         (registry lookup; disabled = blocked)
 Guardrail 1: Tool Authorization         (consumer's allowed_tools whitelist)
@@ -14,12 +14,11 @@ Guardrail 5: SQL Read-Only Validation   (DDL/DML blocking for Teradata)
 Guardrail 6: Project Scope Enforcement  (consumer project whitelist)
 Guardrail 7: Write Rate Limiting        (per-consumer mutation throttle)
 
-All thresholds are configurable at runtime. In production, these values
-are loaded from DocumentDB with env-var fallback and a 30s cache TTL.
+Thresholds and allowlists are configured through environment-backed settings.
 
 Design:
-    - Fail-closed for security-sensitive checks (write auth, RBAC)
-    - Fail-open for availability-sensitive checks (tool registry lookup)
+    - Fail-closed for tool-registry and authorization checks by default
+    - Registry fail-open behavior is an explicit configuration option
     - Every blocked call returns a structured error with guardrail name
 """
 
@@ -29,10 +28,19 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 from typing import Any
+from urllib.parse import unquote
+
+import sqlglot
+from sqlglot import exp
 
 from gateway.config.settings import (
     GATEWAY_STDIO_TRUST_LOCAL,
+    SQL_ALLOWED_IDENTIFIERS,
+    SQL_ALLOWED_TABLES,
+    TOOL_REGISTRY_COLLECTION,
+    TOOL_REGISTRY_FAIL_CLOSED,
     USER_WRITE_AUTH_ENABLED,
     WRITE_AD_GROUPS,
     WRITE_RATE_LIMIT,
@@ -50,22 +58,22 @@ _WRITE_TOOL_PREFIXES = {
     "jira_attach",
 }
 
-# JQL injection patterns
-_JQL_INJECTION_PATTERNS = [
-    re.compile(r";\s*(DROP|DELETE|INSERT|UPDATE|ALTER|CREATE|TRUNCATE)", re.IGNORECASE),
-    re.compile(r"--"),
-    re.compile(r"/\*.*?\*/", re.DOTALL),
-    re.compile(r"0x[0-9a-fA-F]+"),
-    re.compile(r"\\u[0-9a-fA-F]{4}"),
-]
 _JQL_MAX_LENGTH = 2000
+_JQL_MAX_TOKENS = 300
+_JQL_MAX_DEPTH = 16
+_SQL_MAX_LENGTH = 5000
 
-# SQL DDL/DML keywords blocked for warehouse read-only enforcement
-_SQL_BLOCKED_KEYWORDS = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE|MERGE|REPLACE|GRANT|REVOKE|EXEC)\b",
+_JQL_TOKEN_PATTERN = re.compile(
+    r"(?P<space>\s+)"
+    r"|(?P<comment>--[^\r\n]*|/\*|\*/|//)"
+    r"|(?P<string>'(?:''|\\.|[^'])*'|\"(?:\"\"|\\.|[^\"])*\")"
+    r"|(?P<operator>>=|<=|!=|!~|=|>|<|~)"
+    r"|(?P<punct>[(),;])"
+    r"|(?P<word>[^\s(),;=<>!~]+)",
     re.IGNORECASE,
 )
-_SQL_MAX_LENGTH = 5000
+_JQL_PROJECT_KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,49}$")
+_SQL_ENCODING_PATTERN = re.compile(r"%(?:[0-9a-fA-F]{2})|\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2})")
 
 # Per-consumer write rate tracking
 _write_timestamps: dict[str, list[float]] = {}
@@ -82,20 +90,46 @@ def _is_write_tool(tool_name: str) -> bool:
 # ======================================================================
 
 def check_tool_active(tool_name: str) -> dict[str, Any] | None:
-    """Guardrail 0: Verify the tool is enabled in the registry.
-
-    Fail-open: if the registry is unavailable, allow the call through.
+    """Guardrail 0: Verify the tool is present and active in the registry.
 
     Returns:
-        Error dict if tool is disabled, None if active or registry unavailable.
+        Error dict if disabled or unavailable under fail-closed policy.
     """
     try:
-        # In production, this queries the DocumentDB tool registry.
-        # For the core implementation, we default to allowing all tools.
-        # Override this with a real registry lookup in deployment.
+        from gateway.config.db import get_db
+
+        db = get_db()
+        if db is None:
+            raise RuntimeError("tool registry is unavailable")
+        record = db[TOOL_REGISTRY_COLLECTION].find_one({"tool_name": tool_name})
+        if record is None:
+            if TOOL_REGISTRY_FAIL_CLOSED:
+                return {
+                    "error": "tool_unavailable",
+                    "guardrail": "tool_active",
+                    "message": f"Tool '{tool_name}' is not registered as active.",
+                }
+            logger.warning(
+                "[GUARDRAIL-0] Tool %s is absent from registry; fail-open enabled",
+                tool_name,
+            )
+            return None
+        if record.get("is_active", record.get("active", False)) is not True:
+            return {
+                "error": "tool_unavailable",
+                "guardrail": "tool_active",
+                "message": f"Tool '{tool_name}' is disabled.",
+            }
         return None
-    except Exception:
-        logger.debug("[GUARDRAIL-0] Tool registry unavailable, allowing %s", tool_name)
+    except Exception as exc:
+        logger.warning("[GUARDRAIL-0] Tool registry lookup failed for %s: %s", tool_name, exc)
+        if TOOL_REGISTRY_FAIL_CLOSED:
+            return {
+                "error": "tool_unavailable",
+                "guardrail": "tool_active",
+                "message": "Tool availability could not be verified.",
+            }
+        logger.warning("[GUARDRAIL-0] Allowing %s because fail-open is configured", tool_name)
         return None
 
 
@@ -205,7 +239,7 @@ def check_write_credential_attribution(
 
 
 def validate_jql_input(tool_name: str, jql: str) -> dict[str, Any] | None:
-    """Guardrail 4: Block SQL injection patterns in JQL input.
+    """Guardrail 4: Lexically validate JQL and reject evasive query syntax.
 
     Args:
         tool_name: Requested MCP tool name.
@@ -224,15 +258,147 @@ def validate_jql_input(tool_name: str, jql: str) -> dict[str, Any] | None:
             "message": f"JQL query exceeds maximum length ({_JQL_MAX_LENGTH} characters).",
         }
 
-    for pattern in _JQL_INJECTION_PATTERNS:
-        if pattern.search(jql):
-            return {
-                "error": "invalid_input",
-                "guardrail": "input_validation",
-                "message": "JQL query contains a blocked pattern (potential injection).",
-            }
+    tokens, issue = _tokenize_jql(jql)
+    if issue:
+        return _jql_error(issue)
+
+    if len(tokens) > _JQL_MAX_TOKENS:
+        return _jql_error("JQL query exceeds the maximum complexity.")
+
+    depth = 0
+    previous: tuple[str, str] | None = None
+    for token in tokens:
+        kind, value = token
+        if kind == "word" and re.fullmatch(r"0x[0-9a-f]+", value, re.IGNORECASE):
+            return _jql_error("Hexadecimal JQL literals are not permitted.")
+        if kind == "punct" and value == ";":
+            return _jql_error("Multiple JQL clauses are not permitted.")
+        if kind == "punct" and value == "(":
+            depth += 1
+            if depth > _JQL_MAX_DEPTH:
+                return _jql_error("JQL query exceeds the maximum nesting depth.")
+        elif kind == "punct" and value == ")":
+            depth -= 1
+            if depth < 0:
+                return _jql_error("JQL parentheses are unbalanced.")
+        elif kind == "operator" and previous is None:
+            return _jql_error("JQL query contains an operator without a left operand.")
+        elif (
+            kind == "operator"
+            and previous is not None
+            and previous[0] == "word"
+            and previous[1].isdigit()
+        ):
+            return _jql_error("JQL comparisons must use a field name, not a numeric tautology.")
+        elif (
+            kind == "word"
+            and value.upper() in {"AND", "OR"}
+            and (previous is None or (
+                previous[0] == "word" and previous[1].upper() in {"AND", "OR", "NOT"}
+            ))
+        ):
+            return _jql_error("JQL boolean operators must separate clauses.")
+        previous = token
+    if depth != 0:
+        return _jql_error("JQL parentheses are unbalanced.")
+    if previous and previous[0] == "word" and previous[1].upper() in {"AND", "OR", "NOT"}:
+        return _jql_error("JQL query ends with an incomplete boolean operator.")
+
+    _, project_issue = _extract_jql_projects(tokens)
+    if project_issue:
+        return _jql_error(project_issue)
 
     return None
+
+
+def _jql_error(message: str) -> dict[str, Any]:
+    return {"error": "invalid_input", "guardrail": "input_validation", "message": message}
+
+
+def _tokenize_jql(jql: str) -> tuple[list[tuple[str, str]], str | None]:
+    normalized = unicodedata.normalize("NFKC", jql)
+    for _ in range(3):
+        decoded = unquote(normalized)
+        if decoded == normalized:
+            break
+        normalized = decoded
+    normalized = re.sub(
+        r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})",
+        lambda match: chr(int(match.group(1) or match.group(2), 16)),
+        normalized,
+    )
+    if normalized != jql:
+        return [], "Encoded or compatibility Unicode JQL is not permitted."
+
+    tokens: list[tuple[str, str]] = []
+    position = 0
+    while position < len(normalized):
+        match = _JQL_TOKEN_PATTERN.match(normalized, position)
+        if match is None:
+            return [], "JQL query contains an invalid token."
+        position = match.end()
+        kind = match.lastgroup
+        if kind == "space":
+            continue
+        if kind == "comment":
+            return [], "JQL comments are not permitted."
+        value = match.group()
+        if kind == "string":
+            quote_char = value[0]
+            if len(value) < 2 or value[-1] != quote_char:
+                return [], "JQL string literal is incomplete."
+            value = value[1:-1].replace(quote_char * 2, quote_char)
+            tokens.append(("string", value))
+        else:
+            tokens.append((kind or "word", value))
+    return tokens, None
+
+
+def _extract_jql_projects(
+    tokens: list[tuple[str, str]],
+) -> tuple[set[str], str | None]:
+    """Extract every positive project equality/list clause from lexical tokens."""
+    projects: set[str] = set()
+    for index, (kind, value) in enumerate(tokens):
+        if kind != "word" or value.casefold() != "project":
+            continue
+        if index >= 2 and tokens[index - 2][1].casefold() == "order":
+            continue
+        if index + 1 >= len(tokens):
+            return projects, "Project clauses require an explicit operator."
+        operator = tokens[index + 1]
+        if operator == ("operator", "="):
+            if index + 2 >= len(tokens):
+                return projects, "Project equality requires a project key."
+            key_token = tokens[index + 2]
+            candidates = [key_token]
+        elif operator[0] == "word" and operator[1].casefold() == "in":
+            if index + 2 >= len(tokens) or tokens[index + 2] != ("punct", "("):
+                return projects, "Project IN clauses require a parenthesized key list."
+            candidates = []
+            cursor = index + 3
+            expect_value = True
+            while cursor < len(tokens) and tokens[cursor] != ("punct", ")"):
+                current = tokens[cursor]
+                if expect_value:
+                    candidates.append(current)
+                    expect_value = False
+                elif current != ("punct", ","):
+                    return projects, "Project IN clauses require comma-separated keys."
+                else:
+                    expect_value = True
+                cursor += 1
+            if cursor >= len(tokens) or not candidates or expect_value:
+                return projects, "Project IN clauses contain an invalid key list."
+        else:
+            return projects, "Only project equality and positive IN clauses are permitted."
+
+        for key_kind, key_value in candidates:
+            key = key_value.strip().upper()
+            if key_kind not in {"word", "string"} or not _JQL_PROJECT_KEY.fullmatch(key):
+                return projects, "Project clauses must use literal project keys."
+            projects.add(key)
+    return projects, None
 
 
 def validate_sql_readonly(tool_name: str, sql: str) -> dict[str, Any] | None:
@@ -260,35 +426,119 @@ def validate_sql_readonly(tool_name: str, sql: str) -> dict[str, Any] | None:
             "message": f"SQL query exceeds maximum length ({_SQL_MAX_LENGTH} characters).",
         }
 
-    # Must start with SELECT or WITH
-    stripped = sql.strip().upper()
-    if not (stripped.startswith("SELECT") or stripped.startswith("WITH")):
+    normalized = unicodedata.normalize("NFKC", sql)
+    if normalized != sql or _SQL_ENCODING_PATTERN.search(sql):
         return {
             "error": "invalid_input",
             "guardrail": "sql_readonly",
-            "message": "Only SELECT or WITH statements are permitted for warehouse tools.",
+            "message": "Encoded or compatibility Unicode SQL is not permitted.",
         }
 
-    # No semicolons (single statement only)
-    if ";" in sql:
+    if ";" in normalized:
         return {
             "error": "invalid_input",
             "guardrail": "sql_readonly",
-            "message": "Multiple SQL statements are not permitted (no semicolons allowed).",
+            "message": "Semicolons and stacked SQL statements are not permitted.",
         }
 
-    # Block DDL/DML keywords
-    if _SQL_BLOCKED_KEYWORDS.search(sql):
+    if _has_sql_comments(normalized):
         return {
             "error": "invalid_input",
             "guardrail": "sql_readonly",
-            "message": (
-                "SQL contains blocked DDL/DML keywords. Only read-only "
-                "queries are permitted."
-            ),
+            "message": "SQL comments are not permitted.",
         }
+
+    if not re.match(r"^\s*(SELECT|WITH)\b", normalized, re.IGNORECASE):
+        return _sql_error("Only SELECT or WITH queries are permitted.")
+
+    dialect = "teradata" if tool_name.startswith("teradata_") else "snowflake"
+    try:
+        statements = sqlglot.parse(normalized, read=dialect)
+    except (sqlglot.errors.ParseError, ValueError) as exc:
+        logger.info("[GUARDRAIL-5] SQL parse rejected for %s: %s", tool_name, exc)
+        return _sql_error("SQL parsing failed; query rejected.")
+
+    statements = [statement for statement in statements if statement is not None]
+    if len(statements) != 1:
+        return _sql_error("Exactly one SQL statement is permitted.")
+
+    statement = statements[0]
+    if statement.key not in {"select", "union", "intersect", "except"}:
+        return _sql_error("Only SELECT or WITH queries are permitted.")
+
+    blocked_nodes = {
+        "alter", "command", "commit", "copy", "create", "delete", "drop",
+        "execute", "grant", "insert", "into", "merge", "revoke", "rollback",
+        "set", "truncate", "update", "use",
+    }
+    if any(node.key in blocked_nodes for node in statement.walk()):
+        return _sql_error("SQL contains a prohibited DDL, DML, or execution node.")
+
+    cte_names = {
+        cte.alias_or_name.casefold()
+        for cte in statement.find_all(exp.CTE)
+        if cte.alias_or_name
+    }
+    cte_columns = {
+        projection.alias_or_name.casefold()
+        for cte in statement.find_all(exp.CTE)
+        for projection in cte.this.expressions
+        if projection.alias_or_name
+    }
+    allowed_tables = {value.casefold() for value in SQL_ALLOWED_TABLES}
+    for table in statement.find_all(exp.Table):
+        parts = [part.name for part in table.parts if getattr(part, "name", None)]
+        if not parts:
+            return _sql_error("Table-valued functions are not permitted.")
+        table_name = ".".join(parts).casefold()
+        if parts[-1].casefold() in cte_names:
+            continue
+        if table_name not in allowed_tables and parts[-1].casefold() not in allowed_tables:
+            return _sql_error(f"Table '{table_name}' is not in the SQL allowlist.")
+
+    allowed_identifiers = {value.casefold() for value in SQL_ALLOWED_IDENTIFIERS}
+    for column in statement.find_all(exp.Column):
+        name = column.name.casefold()
+        qualifier = column.table.casefold()
+        if name == "*" or qualifier in cte_names or name in cte_columns:
+            continue
+        qualified_name = f"{qualifier}.{name}" if qualifier else name
+        if (
+            name not in allowed_identifiers
+            and qualified_name not in allowed_identifiers
+        ):
+            return _sql_error(f"Identifier '{qualified_name}' is not in the SQL allowlist.")
 
     return None
+
+
+def _sql_error(message: str) -> dict[str, Any]:
+    return {"error": "invalid_input", "guardrail": "sql_readonly", "message": message}
+
+
+def _has_sql_comments(sql: str) -> bool:
+    """Detect line and nested block comments without rejecting comment-like strings."""
+    position = 0
+    quote: str | None = None
+    while position < len(sql):
+        char = sql[position]
+        if quote:
+            if char == quote:
+                if position + 1 < len(sql) and sql[position + 1] == quote:
+                    position += 2
+                    continue
+                quote = None
+            elif char == "\\" and position + 1 < len(sql):
+                position += 2
+                continue
+            position += 1
+            continue
+        if char in {"'", '"', "`"}:
+            quote = char
+        elif sql.startswith("--", position) or sql.startswith("/*", position):
+            return True
+        position += 1
+    return False
 
 
 def check_project_scope(
@@ -321,11 +571,16 @@ def check_project_scope(
         if project and project not in [p.upper() for p in projects]:
             unauthorized.append(project)
 
-    # Scan JQL for project references (basic pattern matching)
+    # Validate all positive JQL project clauses using the same lexer as input
+    # validation; this also prevents scope checks from overlooking IN lists.
     if jql:
-        project_pattern = re.compile(r"project\s*=\s*['\"]?(\w+)['\"]?", re.IGNORECASE)
-        for match in project_pattern.finditer(jql):
-            project = match.group(1).upper()
+        tokens, issue = _tokenize_jql(jql)
+        if issue:
+            return _jql_error(issue)
+        jql_projects, issue = _extract_jql_projects(tokens)
+        if issue:
+            return _jql_error(issue)
+        for project in jql_projects:
             if project not in [p.upper() for p in projects]:
                 unauthorized.append(project)
 
@@ -496,10 +751,10 @@ def enforce_guardrails(
         user_groups = []
 
     checks = [
-        # Guardrail 0: Tool Active Check
-        lambda: check_tool_active(tool_name),
         # Guardrail 1: Tool Authorization
         lambda: check_tool_authorization(tool_name, allowed_tools),
+        # Guardrail 0: Check tool status only after caller authorization.
+        lambda: check_tool_active(tool_name),
         # Guardrail 2: User Write Authorization
         lambda: check_user_write_authorization(tool_name, user_groups, consumer_type),
         # Guardrail 3: Write Credential Attribution
@@ -514,12 +769,14 @@ def enforce_guardrails(
         lambda: check_write_rate_limit(consumer_id, tool_name),
     ]
 
-    for i, check in enumerate(checks):
+    for check in checks:
         result = check()
         if result is not None:
             logger.warning(
-                "[GUARDRAIL-%d] BLOCKED tool=%s consumer=%s guardrail=%s",
-                i, tool_name, consumer_id, result.get("guardrail", "unknown"),
+                "[GUARDRAIL-%s] BLOCKED tool=%s consumer=%s",
+                result.get("guardrail", "unknown"),
+                tool_name,
+                consumer_id,
             )
             return result
 

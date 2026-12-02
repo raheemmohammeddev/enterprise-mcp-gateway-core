@@ -22,10 +22,10 @@ cryptography>=43.0,<44
 
 # Database drivers
 pymongo>=4.7,<5
-redis>=5.0,<6
 
 # HTTP clients
 httpx>=0.27,<1
+sqlglot>=26.0,<30
 
 # Neo4j
 neo4j>=5.20,<6

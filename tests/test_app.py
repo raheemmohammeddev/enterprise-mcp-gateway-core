@@ -11,11 +11,14 @@ TestClient drives the real ASGI app from sync code instead.
 """
 
 import json
+import sys
 
 import pytest
+import uvicorn
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
+import gateway.app as app_module
 import gateway.config.db as db_module
 import gateway.middleware.auth as auth_module
 from gateway.app import create_app
@@ -95,6 +98,22 @@ class TestCreateApp:
         monkeypatch.setenv("FASTMCP_STATELESS_HTTP", "false")
         app = create_app()
         assert isinstance(app, Starlette)
+
+    def test_multiworker_mode_uses_uvicorn_factory(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(app_module, "create_app", lambda: object())
+        monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["app.py", "--transport", "streamable-http", "--port", "8123", "--workers", "3"],
+        )
+
+        app_module.main()
+
+        assert calls[0][0][0] == "gateway.app:create_app"
+        assert calls[0][1]["factory"] is True
+        assert calls[0][1]["workers"] == 3
 
 
 # ======================================================================

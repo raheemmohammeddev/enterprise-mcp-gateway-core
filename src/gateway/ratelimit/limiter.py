@@ -27,7 +27,9 @@ is not evidence of a separate backend quota, so user-provided credentials
     (PAT or backend-specific credentials) do not skip rate limiting.
 
 Design principles:
-    - Fail-open: returns cached/empty limits if config store unavailable
+    - In-memory state is the zero-service default
+    - Optional Redis state is atomic across gateway workers and replicas
+    - Redis failures fail closed by default when Redis mode is selected
     - Two independent layers both must pass
     - Structured error responses with retry_after_seconds
 """
@@ -35,19 +37,27 @@ Design principles:
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from typing import Any
 
 from gateway.config.settings import (
+    RATE_LIMIT_BACKEND,
     RATE_LIMIT_DEFAULT,
     RATE_LIMIT_JIRA,
     RATE_LIMIT_NEO4J,
+    RATE_LIMIT_REDIS_FAIL_CLOSED,
+    RATE_LIMIT_REDIS_KEY_PREFIX,
     RATE_LIMIT_SNOWFLAKE,
     RATE_LIMIT_TERADATA,
     RATE_LIMIT_WINDOW_SECONDS,
+    REDIS_HOST,
+    REDIS_PORT,
+    REDIS_SSL,
 )
 
 logger = logging.getLogger("enterprise-mcp-gateway.ratelimit")
@@ -56,8 +66,40 @@ logger = logging.getLogger("enterprise-mcp-gateway.ratelimit")
 _call_timestamps: dict[str, list[float]] = {}      # group -> [timestamps]
 _consumer_timestamps: dict[str, list[float]] = {}   # consumer:group -> [timestamps]
 _lock = threading.Lock()
+_redis_client: Any | None = None
 
-# Tool group rate limits (configurable via DocumentDB in production)
+_REDIS_SLIDING_WINDOW_SCRIPT = """
+local now = tonumber(ARGV[1])
+local cutoff = now - tonumber(ARGV[2])
+local global_limit = tonumber(ARGV[3])
+local consumer_limit = tonumber(ARGV[4])
+local member = ARGV[5]
+
+local limits = {global_limit, consumer_limit}
+for i = 1, 2 do
+    local limit = limits[i]
+    if limit > 0 then
+        local key = KEYS[i]
+        redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
+        local count = redis.call('ZCARD', key)
+        if count >= limit then
+            local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+            local wait_ms = tonumber(oldest[2]) + tonumber(ARGV[2]) - now
+            return {0, math.max(1, math.ceil(wait_ms / 1000)), i}
+        end
+    end
+end
+
+for i = 1, 2 do
+    if limits[i] > 0 then
+        redis.call('ZADD', KEYS[i], now, member)
+        redis.call('PEXPIRE', KEYS[i], tonumber(ARGV[2]) + 1000)
+    end
+end
+return {1, 0, 0}
+"""
+
+# Tool-group limits loaded from environment-backed settings
 _GROUP_LIMITS: dict[str, int] = {
     "jira": RATE_LIMIT_JIRA,
     "neo4j": RATE_LIMIT_NEO4J,
@@ -69,8 +111,7 @@ _GROUP_LIMITS: dict[str, int] = {
 def _get_rate_limit_for_group(group: str) -> int:
     """Get the rate limit for a tool group.
 
-    In production, this would query DocumentDB's mcp_tool_groups collection
-    with a TTL cache. Here we use the config-loaded defaults.
+    Uses the config-loaded environment defaults.
 
     Args:
         group: Tool group key for the backend family.
@@ -127,6 +168,80 @@ def _get_consumer_id() -> str:
     except Exception:
         pass
     return "local"
+
+
+def _get_redis_client() -> Any:
+    """Create the shared Redis client lazily for the optional backend."""
+    global _redis_client
+    if _redis_client is None:
+        try:
+            from redis import Redis
+        except ImportError as exc:
+            raise RuntimeError(
+                "Redis rate limiting requires the optional 'redis' package."
+            ) from exc
+        _redis_client = Redis(
+            host=REDIS_HOST,
+            port=REDIS_PORT,
+            ssl=REDIS_SSL,
+            decode_responses=True,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+        )
+    return _redis_client
+
+
+def _check_redis_rate_limit(
+    group: str,
+    consumer_id: str,
+    consumer_limit: int | None,
+) -> dict[str, Any] | None:
+    """Atomically check and record global and consumer limits in Redis."""
+    now_ms = int(time.time() * 1000)
+    window_ms = RATE_LIMIT_WINDOW_SECONDS * 1000
+    consumer_digest = hashlib.sha256(consumer_id.encode("utf-8")).hexdigest()
+    prefix = RATE_LIMIT_REDIS_KEY_PREFIX
+    group_tag = "{" + group + "}"
+    keys = [
+        f"{prefix}:{group_tag}:global",
+        f"{prefix}:{group_tag}:consumer:{consumer_digest}",
+    ]
+    response = _get_redis_client().eval(
+        _REDIS_SLIDING_WINDOW_SCRIPT,
+        2,
+        *keys,
+        now_ms,
+        window_ms,
+        _get_rate_limit_for_group(group),
+        consumer_limit or 0,
+        f"{now_ms}:{uuid.uuid4().hex}",
+    )
+    admitted, wait_seconds, layer = (int(value) for value in response)
+    if admitted:
+        return None
+
+    is_consumer = layer == 2
+    limit = consumer_limit if is_consumer else _get_rate_limit_for_group(group)
+    limit_type = "consumer" if is_consumer else "global"
+    return {
+        "error": "rate_limited",
+        "group": group,
+        "consumer": consumer_id if is_consumer else None,
+        "message": f"{limit_type.title()} rate limit reached ({limit} calls per window).",
+        "retry_after_seconds": wait_seconds,
+        "limit_type": limit_type,
+    }
+
+
+def _redis_unavailable_result(exc: Exception) -> dict[str, Any] | None:
+    logger.error("[RATE_LIMIT] Redis backend unavailable: %s", exc)
+    if RATE_LIMIT_REDIS_FAIL_CLOSED:
+        return {
+            "error": "rate_limit_unavailable",
+            "message": "Shared rate-limit state is unavailable; request denied.",
+            "limit_type": "backend",
+        }
+    return None
 
 
 # ======================================================================
@@ -260,27 +375,28 @@ def rate_limited(fn: Callable) -> Callable:
         consumer_id = _get_consumer_id()
 
         with _lock:
-            # Layer 1: Per-consumer rate limit
             consumer_limit = _get_consumer_rate_limit()
-            if consumer_limit is not None:
-                consumer_result = _check_consumer_rate_limit(consumer_id, group, consumer_limit)
-                if consumer_result:
-                    logger.warning(
-                        "[RATE_LIMITED] tool=%s group=%s consumer=%s (consumer limit: %d)",
-                        fn.__name__, group, consumer_id, consumer_limit,
-                    )
-                    return consumer_result
-
-            # Layer 2: Global tool-group rate limit
-            group_result = check_rate_limit(group)
-            if group_result:
+            if RATE_LIMIT_BACKEND == "redis":
+                try:
+                    result = _check_redis_rate_limit(group, consumer_id, consumer_limit)
+                except Exception as exc:
+                    result = _redis_unavailable_result(exc)
+                    if result is None:
+                        result = _check_memory_rate_limit(group, consumer_id, consumer_limit)
+            elif RATE_LIMIT_BACKEND == "memory":
+                result = _check_memory_rate_limit(group, consumer_id, consumer_limit)
+            else:
+                result = {
+                    "error": "rate_limit_configuration_error",
+                    "message": "RATE_LIMIT_BACKEND must be 'memory' or 'redis'.",
+                    "limit_type": "backend",
+                }
+            if result:
                 logger.warning(
-                    "[RATE_LIMITED] tool=%s group=%s (global limit)", fn.__name__, group
+                    "[RATE_LIMITED] tool=%s group=%s consumer=%s",
+                    fn.__name__, group, consumer_id,
                 )
-                return group_result
-
-            # Both passed -- record the call
-            _record_call(group, consumer_id)
+                return result
 
         start = time.time()
         result = fn(*args, **kwargs)
@@ -293,3 +409,20 @@ def rate_limited(fn: Callable) -> Callable:
         return result
 
     return wrapper
+
+
+def _check_memory_rate_limit(
+    group: str,
+    consumer_id: str,
+    consumer_limit: int | None,
+) -> dict[str, Any] | None:
+    """Apply the existing exact in-memory sliding windows."""
+    if consumer_limit is not None:
+        consumer_result = _check_consumer_rate_limit(consumer_id, group, consumer_limit)
+        if consumer_result:
+            return consumer_result
+    group_result = check_rate_limit(group)
+    if group_result:
+        return group_result
+    _record_call(group, consumer_id)
+    return None

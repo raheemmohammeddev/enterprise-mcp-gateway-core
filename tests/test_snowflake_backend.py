@@ -7,6 +7,7 @@ import pytest
 import gateway.audit.loggers as audit_module
 import gateway.backends.snowflake_backend as snowflake_module
 import gateway.config.db as db_module
+import gateway.guardrails.pipeline as pipeline_module
 import gateway.middleware.auth as auth_module
 from gateway.middleware.auth import CallerIdentity
 from gateway.security.consumer_registry import ConsumerProfile
@@ -45,6 +46,23 @@ class FakeConnection:
 @pytest.fixture(autouse=True)
 def no_documentdb(monkeypatch):
     monkeypatch.setattr(db_module, "get_db", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def sql_allowlists(monkeypatch):
+    monkeypatch.setattr(
+        pipeline_module,
+        "SQL_ALLOWED_TABLES",
+        [
+            "snowflake.account_usage.databases",
+            "safe_db.information_schema.tables",
+        ],
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "SQL_ALLOWED_IDENTIFIERS",
+        ["database_name", "deleted", "table_schema", "table_name"],
+    )
 
 
 @pytest.fixture(autouse=True)

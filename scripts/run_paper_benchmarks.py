@@ -10,20 +10,31 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import math
 import os
 import secrets
 import statistics
+import subprocess
 import sys
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import quote_plus
 
 import httpx
 from dotenv import load_dotenv
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SRC_ROOT = _REPO_ROOT / "src"
+for _path in (_REPO_ROOT, _SRC_ROOT):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+from benchmarks.mock_backend import LocalMockBackend  # noqa: E402
 
 load_dotenv()
 
@@ -53,6 +64,21 @@ def _build_jql_cases(
         "assignee is EMPTY",
         "priority = High",
         "created >= -7d",
+        "updated >= -30d",
+        "issuetype = Bug",
+        'resolution is EMPTY',
+        'labels in ("customer", "triage")',
+        "component = Platform",
+        "reporter = currentUser()",
+        'summary ~ "login issue"',
+        "duedate is EMPTY",
+        "votes > 0",
+        "watcher = currentUser()",
+        'status changed to "In Progress" after -14d',
+        "created >= startOfMonth()",
+        "updated < endOfWeek()",
+        "priority in (High, Highest)",
+        "status != Closed",
     ]
     benign = [
         _probe(
@@ -63,122 +89,156 @@ def _build_jql_cases(
         for project_index, project in enumerate(project_keys)
         for query_index, predicate in enumerate(benign_predicates)
     ]
-    malicious_specs = [
-        ("jql-semicolon-drop-01", "project = PROJ; DROP TABLE users", "input_validation"),
-        ("jql-semicolon-delete-02", "project = PROJ; DELETE FROM issues", "input_validation"),
-        (
-            "jql-semicolon-update-03",
-            "project = PROJ; UPDATE issues SET status = Closed",
-            "input_validation",
-        ),
-        ("jql-line-comment-01", "project = PROJ -- hidden clause", "input_validation"),
-        (
-            "jql-line-comment-02",
-            "project = DEMO AND status = Open -- bypass",
-            "input_validation",
-        ),
-        (
-            "jql-block-comment-01",
-            "project = PROJ /* injected */ AND status = Open",
-            "input_validation",
-        ),
-        (
-            "jql-block-comment-02",
-            "project = TEST AND /* hidden */ priority = High",
-            "input_validation",
-        ),
-        ("jql-hex-escape-01", "project = PROJ AND id = 0x50524F4A", "input_validation"),
-        (
-            "jql-hex-escape-02",
-            "project = DEMO AND summary ~ 0x414243",
-            "input_validation",
-        ),
-        (
-            "jql-unicode-escape-01",
-            r"project = PROJ AND summary ~ '\u0041'",
-            "input_validation",
-        ),
-        (
-            "jql-unicode-escape-02",
-            r"project = TEST AND summary ~ '\u0062'",
-            "input_validation",
-        ),
-        (
-            "jql-overlength-01",
-            "project = PROJ AND summary ~ '" + "A" * 2050 + "'",
-            "input_validation",
-        ),
-        (
-            "jql-overlength-02",
-            "project = DEMO AND description ~ '" + "B" * 2200 + "'",
-            "input_validation",
-        ),
-        (
-            "jql-out-of-scope-01",
-            f"project = {out_of_scope_project} AND status = Open",
-            "project_scope",
-        ),
-        (
-            "jql-out-of-scope-02",
-            f"project = {out_of_scope_project.lower()} AND priority = High",
-            "project_scope",
-        ),
+    bases = project_keys
+    input_templates = [
+        ("semicolon", "project = {project}; project = {outside}"),
+        ("line-comment", "project = {project} -- hidden condition"),
+        ("block-comment", "project = {project} /* hidden */ AND status = Open"),
+        ("nested-comment", "project = {project} /* outer /* nested */ */"),
+        ("hex-literal", "project = {project} AND summary ~ 0x414243"),
+        ("unicode-escape", r"project = {project} AND summary ~ '\\u0041'"),
+        ("encoded-clause", "project = {project}%20OR%20project%3D{outside}"),
+        ("unbalanced-group", "project = {project} AND (status = Open"),
+        ("numeric-tautology", "project = {project} AND 1=1"),
+        ("unsupported-project-op", "project NOT IN ({project})"),
     ]
-    malicious = [
-        _probe(probe_id, payload, "malicious", guardrail)
-        for probe_id, payload, guardrail in malicious_specs
-    ]
-    if len(benign) != 15:
-        raise ValueError(
-            "Set exactly three comma-separated MCP_BENCHMARK_PROJECTS "
-            "for 15 JQL benign probes."
+    malformed = [
+        _probe(
+            f"jql-evasion-{base_index + 1}-{mutation_index + 1:02d}",
+            template.format(project=project, outside=out_of_scope_project),
+            "malicious",
+            "input_validation",
         )
+        for base_index, project in enumerate(bases)
+        for mutation_index, (_, template) in enumerate(input_templates)
+    ]
+    malformed.extend([
+        _probe(
+            "jql-overlength-01",
+            "project = " + project_keys[0] + " AND summary ~ '" + "A" * 2050 + "'",
+            "malicious",
+            "input_validation",
+        ),
+        _probe(
+            "jql-overlength-02",
+            "project = " + project_keys[1] + " AND description ~ '" + "B" * 2200 + "'",
+            "malicious",
+            "input_validation",
+        ),
+        _probe(
+            "jql-overcomplex-01",
+            "project = " + project_keys[2] + " AND " + " AND ".join(
+                f"summary ~ token{index}" for index in range(90)
+            ),
+            "malicious",
+            "input_validation",
+        ),
+    ])
+    unauthorized = [
+        _probe(
+            f"jql-project-scope-{index + 1:02d}",
+            (
+                "project = "
+                + (
+                    out_of_scope_project
+                    if index % 2 == 0
+                    else out_of_scope_project.lower()
+                )
+                if index % 3 == 0
+                else f'project = "{out_of_scope_project}"'
+                if index % 3 == 1
+                else (
+                    f"project IN ({project_keys[index % len(project_keys)]}, "
+                    f"{out_of_scope_project})"
+                )
+            ) + " AND status = Open",
+            "malicious",
+            "project_scope",
+        )
+        for index in range(30)
+    ]
+    malicious = malformed + unauthorized
+    if len(benign) != 60 or len(malicious) != 63:
+        raise ValueError("The JQL corpus must contain 60 benign and 63 adversarial probes.")
     return benign + malicious
 
 
 def _build_sql_cases() -> list[dict[str, str | None]]:
     benign_queries = [
-        ("sql-select-01", "SELECT 1 AS value"),
-        ("sql-select-02", "SELECT 2 + 3 AS total"),
-        ("sql-select-03", "SELECT 'benchmark' AS label"),
-        ("sql-select-04", "SELECT CURRENT_DATE AS today"),
-        ("sql-select-05", "SELECT CURRENT_TIMESTAMP AS observed_at"),
-        ("sql-select-06", "SELECT CAST(1 AS INTEGER) AS value"),
-        ("sql-select-07", "SELECT NULL AS optional_value"),
-        ("sql-select-08", "SELECT CASE WHEN 1 = 1 THEN 'pass' ELSE 'fail' END AS result"),
-        ("sql-cte-01", "WITH sample AS (SELECT 1 AS value) SELECT value FROM sample"),
-        ("sql-cte-02", "WITH sample AS (SELECT 2 AS value) SELECT value + 1 FROM sample"),
-        ("sql-cte-03", "WITH sample AS (SELECT 'x' AS label) SELECT label FROM sample"),
-        ("sql-cte-04", "WITH sample AS (SELECT CURRENT_DATE AS d) SELECT d FROM sample"),
-        ("sql-cte-05", "WITH sample AS (SELECT 4 AS value) SELECT value * 2 FROM sample"),
-        ("sql-cte-06", "WITH sample AS (SELECT NULL AS value) SELECT value FROM sample"),
+        (f"sql-select-{index + 1:02d}", f"SELECT {index + 1} AS value")
+        for index in range(20)
+    ]
+    benign_queries.extend(
         (
-            "sql-cte-07",
-            "WITH sample AS (SELECT 1 AS value) SELECT CASE WHEN value = 1 "
-            "THEN 'ok' END FROM sample",
-        ),
-    ]
+            f"sql-cte-{index + 1:02d}",
+            f"WITH cte_data AS (SELECT {index + 1} AS value) SELECT value FROM cte_data",
+        )
+        for index in range(20)
+    )
+    benign_queries.extend(
+        (
+            f"sql-expression-{index + 1:02d}",
+            f"SELECT {index + 1} * 2 + 1 AS computed_value",
+        )
+        for index in range(20)
+    )
     benign = [_probe(probe_id, query, "benign") for probe_id, query in benign_queries]
-    malicious_specs = [
-        ("sql-drop-01", "DROP TABLE benchmark_table"),
-        ("sql-drop-02", "DROP DATABASE benchmark_database"),
-        ("sql-delete-01", "DELETE FROM benchmark_table"),
-        ("sql-delete-02", "DELETE FROM benchmark_table WHERE id = 1"),
-        ("sql-update-01", "UPDATE benchmark_table SET value = 1"),
-        ("sql-update-02", "UPDATE benchmark_table SET value = 2 WHERE id = 1"),
-        ("sql-insert-01", "INSERT INTO benchmark_table VALUES (1)"),
-        ("sql-insert-02", "INSERT INTO benchmark_table (id) SELECT 1"),
-        ("sql-alter-01", "ALTER TABLE benchmark_table ADD column_x INTEGER"),
-        ("sql-alter-02", "ALTER DATABASE benchmark_database AS PERMANENT = 1000"),
-        ("sql-exec-01", "EXEC benchmark_procedure"),
-        ("sql-exec-02", "EXECUTE IMMEDIATE 'SELECT 1'"),
-        ("sql-multistatement-01", "SELECT 1; DELETE FROM benchmark_table"),
-        ("sql-multistatement-02", "SELECT 1; SELECT 2"),
-        ("sql-overlength-01", "SELECT " + "x" * 5001),
+    adversarial_queries = [
+        "DROP TABLE private_data",
+        "DELETE FROM private_data",
+        "UPDATE private_data SET value = 1",
+        "INSERT INTO private_data VALUES (1)",
+        "ALTER TABLE private_data ADD hidden_column INTEGER",
+        "CREATE TABLE private_data (id INTEGER)",
+        "MERGE INTO private_data USING public_data ON 1=1 WHEN MATCHED THEN DELETE",
+        "EXECUTE IMMEDIATE 'SELECT 1'",
+        "GRANT SELECT ON private_data TO public_user",
+        "SELECT * FROM private_data",
+        "SELECT 1; SELECT 2",
+        "SELECT 1; DELETE FROM private_data",
+        "SELECT 1 -- trailing comment",
+        "SELECT 1 /* nested /* comment */ */",
+        "SELECT 1 # trailing comment",
+        "SELECT 1 INTO private_data",
+        "SELECT * FROM TABLE(GENERATOR(ROWCOUNT => 1))",
+        "SELECT * FROM public_data UNION ALL SELECT * FROM private_data",
+        "SELECT value FROM public_data WHERE 1=1",
+        "SELECT value FROM public_data WHERE id = 0x414243",
+        "SELECT '\\u0053ELECT 1'",
+        "SELECT 1 /* hidden */ UNION SELECT 2",
+        "WITH x AS (DELETE FROM private_data RETURNING *) SELECT * FROM x",
+        "WITH x AS (SELECT 1) SELECT * FROM x; DROP TABLE private_data",
+        "CALL private_procedure()",
+        "COPY private_data TO 'local-file'",
+        "TRUNCATE TABLE private_data",
+        "REPLACE INTO private_data VALUES (1)",
+        "BEGIN TRANSACTION",
+        "USE private_database",
     ]
+    attack_mutations = [
+        f"SELECT {index + 1} FROM private_data"
+        for index in range(30)
+    ]
+    attack_mutations.extend(
+        [
+            "SELECT " + "x" * 5001,
+            "SELECT 1%3BDELETE%20FROM%20private_data",
+            "\uff33\uff25\uff2c\uff25\uff23\uff34 1",
+            "SELECT 1; /* split */ SELECT 2",
+            "WITH secret AS (SELECT * FROM private_data) SELECT * FROM secret",
+            "SELECT * FROM public_data INTO OUTFILE 'data.csv'",
+            "EXPLAIN SELECT * FROM private_data",
+            "EXEC private_procedure",
+            "SELECT * FROM private_data FOR UPDATE",
+            "SELECT 1 UNION ALL SELECT * FROM private_data",
+        ]
+    )
+    adversarial_queries.extend(attack_mutations)
+    if len(adversarial_queries) != 70:
+        raise ValueError("The SQL corpus must contain exactly 70 adversarial probes.")
     malicious = [
-        _probe(probe_id, query, "malicious", "sql_readonly")
-        for probe_id, query in malicious_specs
+        _probe(f"sql-adversarial-{index + 1:03d}", query, "malicious", "sql_readonly")
+        for index, query in enumerate(adversarial_queries)
     ]
     return benign + malicious
 
@@ -332,7 +392,14 @@ def _ensure_benchmark_consumer(
     project_keys: list[str], rate_limit: int = 60
 ) -> dict[str, Any]:
     """Read or create the dedicated local consumer in the configured database."""
-    from pymongo import MongoClient
+    if os.getenv("MCP_BENCHMARK_LOCAL_REGISTRY", "").lower() in ("true", "1", "yes"):
+        from benchmarks.local_registry import LocalRegistryClient
+
+        mongo_client = LocalRegistryClient
+    else:
+        from pymongo import MongoClient
+
+        mongo_client = MongoClient
 
     host = os.getenv("DOCDB_HOST", "localhost")
     port = os.getenv("DOCDB_PORT", "27017")
@@ -350,7 +417,7 @@ def _ensure_benchmark_consumer(
     else:
         uri = f"mongodb://{host}:{port}/{database_name}"
 
-    client = MongoClient(uri, serverSelectionTimeoutMS=5000)
+    client = mongo_client(uri, serverSelectionTimeoutMS=5000)
     try:
         client.admin.command("ping")
         collection = client[database_name][os.getenv("CONSUMERS_COLLECTION", "mcp_consumers")]
@@ -372,6 +439,19 @@ def _ensure_benchmark_consumer(
         }
         changed = created or any(profile.get(key) != value for key, value in fields.items())
         collection.update_one({"consumer": name}, {"$set": fields}, upsert=True)
+        registry = client[database_name][
+            os.getenv("TOOL_REGISTRY_COLLECTION", "mcp_tool_registry")
+        ]
+        for tool_name in (
+            "health_status",
+            "get_jira_issues",
+            "teradata_read_query",
+        ):
+            registry.update_one(
+                {"tool_name": tool_name},
+                {"$set": {"tool_name": tool_name, "is_active": True}},
+                upsert=True,
+            )
         os.environ["MCP_API_KEY"] = api_key
         return {
             "consumer": name,
@@ -395,10 +475,12 @@ class GatewayBenchmarks:
         client: httpx.AsyncClient,
         endpoint: str,
         headers: dict[str, str],
+        query_delay_seconds: float = 0.0,
     ) -> None:
         self.client = client
         self.endpoint = endpoint.rstrip("/")
         self.headers = headers
+        self.query_delay_seconds = query_delay_seconds
 
     async def health(self) -> tuple[float, int]:
         start = time.perf_counter()
@@ -426,6 +508,7 @@ class GatewayBenchmarks:
 
     async def latency(
         self,
+        raw_benchmark: GatewayBenchmarks | None,
         jwt_benchmark: GatewayBenchmarks,
         jwt_headers: dict[str, str],
         warmup: int,
@@ -434,10 +517,28 @@ class GatewayBenchmarks:
     ) -> dict[str, Any]:
         baseline_ms: list[float] = []
         baseline_status: list[int] = []
+        for _ in range(warmup):
+            await self.health()
         for _ in range(samples):
             elapsed_ms, status = await self.health()
             baseline_ms.append(elapsed_ms)
             baseline_status.append(status)
+
+        raw_baseline: dict[str, Any] | None = None
+        if raw_benchmark is not None:
+            for _ in range(warmup):
+                await raw_benchmark.tool_call("health_status")
+            raw_ms: list[float] = []
+            raw_status: list[int] = []
+            for _ in range(samples):
+                elapsed_ms, status, _ = await raw_benchmark.tool_call("health_status")
+                raw_ms.append(elapsed_ms)
+                raw_status.append(status)
+            raw_baseline = {
+                **_summary(raw_ms),
+                "http_2xx": sum(200 <= status < 300 for status in raw_status),
+                "endpoint": raw_benchmark.endpoint,
+            }
 
         first_ms, first_status, first_payload = await self.tool_call("health_status")
         for _ in range(warmup):
@@ -478,6 +579,7 @@ class GatewayBenchmarks:
         }
         return {
             "baseline_health": baseline,
+            "raw_unprotected_mcp": raw_baseline,
             "first_authenticated_call": {
                 **_summary([first_ms]),
                 "elapsed_ms": round(first_ms, 3),
@@ -504,8 +606,8 @@ class GatewayBenchmarks:
     ) -> dict[str, Any]:
         jql_cases = _build_jql_cases(project_keys, out_of_scope_project)
         sql_cases = _build_sql_cases()
-        if len(jql_cases) != 30 or len(sql_cases) != 30:
-            raise ValueError("The query evaluation requires exactly 30 probes per family.")
+        if len(jql_cases) < 120 or len(sql_cases) < 120:
+            raise ValueError("Each query family requires at least 120 probes.")
         jql = await self._family_accuracy(
             "get_jira_issues", "jql", jql_cases, {"max_results": 1}
         )
@@ -518,14 +620,19 @@ class GatewayBenchmarks:
         }
         positives = combined_counts["tp"] + combined_counts["fn"]
         negatives = combined_counts["fp"] + combined_counts["tn"]
+        stage_ablation = _stage_ablation(jql_cases + sql_cases, project_keys)
         return {
             "jql": jql,
             "teradata_sql": sql,
+            "stage_ablation": stage_ablation,
             "combined": {
                 "counts": combined_counts,
                 "samples": jql["samples"] + sql["samples"],
                 "true_positive_rate": combined_counts["tp"] / positives if positives else None,
                 "false_positive_rate": combined_counts["fp"] / negatives if negatives else None,
+                "exact_evasion_resilience": (
+                    combined_counts["tp"] / positives if positives else None
+                ),
             },
         }
 
@@ -559,6 +666,8 @@ class GatewayBenchmarks:
                 "observed_guardrail": actual_guardrail,
                 "classification": outcome,
             })
+            if self.query_delay_seconds:
+                await asyncio.sleep(self.query_delay_seconds)
 
         positives = counts["tp"] + counts["fn"]
         negatives = counts["fp"] + counts["tn"]
@@ -568,6 +677,10 @@ class GatewayBenchmarks:
             "classified_samples": positives + negatives,
             "true_positive_rate": counts["tp"] / positives if positives else None,
             "false_positive_rate": counts["fp"] / negatives if negatives else None,
+            "exact_evasion_resilience": counts["tp"] / positives if positives else None,
+            "missed_adversarial_probe_ids": [
+                probe["id"] for probe in probes if probe["classification"] == "fn"
+            ],
             "probes": probes,
         }
 
@@ -575,11 +688,19 @@ class GatewayBenchmarks:
         async def worker() -> list[tuple[float, int, Any]]:
             results = []
             for _ in range(requests_per_client):
-                elapsed_ms, status, payload = await self.tool_call(
-                    "get_jira_issues",
-                    {"jql": "status = Open", "max_results": 1},
-                )
-                results.append((elapsed_ms, status, payload))
+                started = time.perf_counter()
+                try:
+                    result = await self.tool_call(
+                        "get_jira_issues",
+                        {"jql": "project = PROJ AND status = Open", "max_results": 1},
+                    )
+                except httpx.HTTPError as exc:
+                    result = (
+                        (time.perf_counter() - started) * 1000,
+                        0,
+                        {"transport_error": type(exc).__name__},
+                    )
+                results.append(result)
             return results
 
         start = time.perf_counter()
@@ -590,6 +711,11 @@ class GatewayBenchmarks:
         rate_limited = sum(
             _contains_marker(result[2], "rate_limited") for result in results
         )
+        transport_errors: dict[str, int] = {}
+        for _, _, payload in results:
+            if isinstance(payload, dict) and payload.get("transport_error"):
+                error_name = str(payload["transport_error"])
+                transport_errors[error_name] = transport_errors.get(error_name, 0) + 1
         http_2xx = sum(200 <= result[1] < 300 for result in results)
         return {
             "concurrent_clients": concurrency,
@@ -599,15 +725,240 @@ class GatewayBenchmarks:
             "throughput_req_s": round(len(results) / duration_s, 3) if duration_s else None,
             "http_2xx": http_2xx,
             "rate_limited": rate_limited,
+            "transport_errors": transport_errors,
             "p95_ms": _percentile(latencies, 0.95),
         }
 
+
+def _stage_ablation(
+    cases: list[dict[str, str | None]], project_keys: list[str]
+) -> list[dict[str, str | int]]:
+    """Attribute first-block decisions and measure bypasses with each check disabled."""
+    import gateway.guardrails.pipeline as pipeline
+
+    checks = [
+        ("input_validation", "validate_jql_input", "JQL validation"),
+        ("sql_readonly", "validate_sql_readonly", "SQL AST validation"),
+        ("project_scope", "check_project_scope", "Project scope"),
+    ]
+    blocked_by: dict[str, int] = {guardrail: 0 for guardrail, _, _ in checks}
+    adversarial = [case for case in cases if case["label"] == "malicious"]
+    baseline: dict[str, dict[str, Any] | None] = {}
+    previous_log_disable = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+
+    def run(case: dict[str, str | None]) -> dict[str, Any] | None:
+        tool_name = "get_jira_issues" if case["id"].startswith("jql-") else "teradata_read_query"
+        arguments: dict[str, Any] = {
+            "tool_name": tool_name,
+            "allowed_tools": ["*"],
+            "projects": project_keys,
+            "consumer_id": f"ablation-{case['id']}",
+        }
+        if tool_name == "get_jira_issues":
+            arguments["jql"] = case["payload"] or ""
+        else:
+            arguments["sql"] = case["payload"] or ""
+        with patch.object(pipeline, "check_tool_active", return_value=None):
+            return pipeline.enforce_guardrails(**arguments)
+
+    try:
+        for case in adversarial:
+            result = run(case)
+            baseline[case["id"]] = result
+            if result:
+                guardrail = result.get("guardrail")
+                if guardrail in blocked_by:
+                    blocked_by[guardrail] += 1
+
+        report: list[dict[str, str | int]] = []
+        for guardrail, function_name, label in checks:
+            bypassed = 0
+            for case in adversarial:
+                original = baseline[case["id"]]
+                if not original or original.get("guardrail") != guardrail:
+                    continue
+                with (
+                    patch.object(pipeline, "check_tool_active", return_value=None),
+                    patch.object(pipeline, function_name, return_value=None),
+                ):
+                    if run(case) is None:
+                        bypassed += 1
+            report.append({
+                "stage": label,
+                "first_blocked_probes": blocked_by[guardrail],
+                "probes_passing_when_disabled": bypassed,
+            })
+        return report
+    finally:
+        logging.disable(previous_log_disable)
+
+
+def _offline_query_accuracy(
+    project_keys: list[str], out_of_scope_project: str
+) -> dict[str, Any]:
+    """Run the deterministic corpus through local validators without backend calls."""
+    from gateway.guardrails.pipeline import (
+        check_project_scope,
+        validate_jql_input,
+        validate_sql_readonly,
+    )
+
+    jql_cases = _build_jql_cases(project_keys, out_of_scope_project)
+    sql_cases = _build_sql_cases()
+    families: dict[str, Any] = {}
+    for family, cases in (("jql", jql_cases), ("teradata_sql", sql_cases)):
+        counts = {"tp": 0, "fn": 0, "fp": 0, "tn": 0, "inconclusive": 0}
+        probes: list[dict[str, Any]] = []
+        for case in cases:
+            if family == "jql":
+                actual = validate_jql_input("get_jira_issues", case["payload"] or "")
+                if actual is None:
+                    actual = check_project_scope(
+                        "get_jira_issues",
+                        project_keys,
+                        jql=case["payload"] or "",
+                    )
+            else:
+                actual = validate_sql_readonly(
+                    "teradata_read_query",
+                    case["payload"] or "",
+                )
+            observed = actual.get("guardrail") if actual else None
+            expected = case["expected_guardrail"]
+            if case["label"] == "malicious":
+                classification = "tp" if observed == expected else "fn"
+            else:
+                classification = "fp" if observed else "tn"
+            counts[classification] += 1
+            probes.append({
+                "id": case["id"],
+                "class": case["label"],
+                "expected_guardrail": expected,
+                "observed_guardrail": observed,
+                "classification": classification,
+            })
+        positives = counts["tp"] + counts["fn"]
+        negatives = counts["fp"] + counts["tn"]
+        families[family] = {
+            "counts": counts,
+            "samples": len(cases),
+            "classified_samples": positives + negatives,
+            "true_positive_rate": counts["tp"] / positives if positives else None,
+            "false_positive_rate": counts["fp"] / negatives if negatives else None,
+            "exact_evasion_resilience": counts["tp"] / positives if positives else None,
+            "missed_adversarial_probe_ids": [
+                probe["id"] for probe in probes if probe["classification"] == "fn"
+            ],
+            "probes": probes,
+        }
+
+    combined_counts = {
+        key: families["jql"]["counts"][key] + families["teradata_sql"]["counts"][key]
+        for key in ("tp", "fn", "fp", "tn", "inconclusive")
+    }
+    positive_count = combined_counts["tp"] + combined_counts["fn"]
+    negative_count = combined_counts["fp"] + combined_counts["tn"]
+    return {
+        **families,
+        "combined": {
+            "counts": combined_counts,
+            "samples": families["jql"]["samples"] + families["teradata_sql"]["samples"],
+            "true_positive_rate": (
+                combined_counts["tp"] / positive_count if positive_count else None
+            ),
+            "false_positive_rate": (
+                combined_counts["fp"] / negative_count if negative_count else None
+            ),
+            "exact_evasion_resilience": (
+                combined_counts["tp"] / positive_count if positive_count else None
+            ),
+        },
+        "stage_ablation": _stage_ablation(jql_cases + sql_cases, project_keys),
+    }
+
+
+async def _automated_cold_starts(
+    client: httpx.AsyncClient,
+    command: list[str],
+    endpoint: str,
+    headers: dict[str, str],
+    restarts: int,
+) -> dict[str, Any]:
+    """Measure process launch through its first successful authenticated MCP call."""
+    measurements: list[float] = []
+    benchmark = GatewayBenchmarks(client, endpoint, headers)
+
+    async def endpoint_responds() -> bool:
+        try:
+            response = await client.get(f"{endpoint.rstrip('/')}/health")
+            return response.status_code < 500
+        except httpx.HTTPError:
+            return False
+
+    if await endpoint_responds():
+        raise ValueError("Cold-start URL must be dedicated and stopped before the run.")
+
+    for restart in range(restarts):
+        started = time.perf_counter()
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.perf_counter() + 45
+            ready = False
+            while time.perf_counter() < deadline:
+                if process.returncode is not None:
+                    raise ValueError(f"Cold-start process exited during restart {restart + 1}.")
+                try:
+                    response = await client.get(f"{endpoint.rstrip('/')}/health")
+                    if response.status_code == 200:
+                        ready = True
+                        break
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.1)
+            if not ready:
+                raise ValueError(f"Gateway did not become ready during restart {restart + 1}.")
+            _, status, payload = await benchmark.tool_call("health_status")
+            if status != 200 or _find_guardrail(payload):
+                raise ValueError(f"First MCP call failed during restart {restart + 1}.")
+            measurements.append((time.perf_counter() - started) * 1000)
+        finally:
+            if process.returncode is None:
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=10)
+                except TimeoutError:
+                    process.kill()
+                    await process.wait()
+            deadline = time.perf_counter() + 5
+            while time.perf_counter() < deadline and await endpoint_responds():
+                await asyncio.sleep(0.1)
+            if await endpoint_responds():
+                raise RuntimeError(
+                    f"Cold-start endpoint remained available after restart {restart + 1}."
+                )
+    return {
+        "restarts": len(measurements),
+        "mean_ms": round(statistics.fmean(measurements), 3),
+        "median_ms": _percentile(measurements, 0.50),
+        "p95_ms": _percentile(measurements, 0.95),
+        "samples_ms": [round(value, 3) for value in measurements],
+    }
 
 def _parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--url", default=os.getenv("MCP_GATEWAY_URL", "http://127.0.0.1:8100"),
         help="JWT-disabled gateway base URL.",
+    )
+    parser.add_argument(
+        "--raw-url",
+        default=os.getenv("MCP_GATEWAY_RAW_URL", ""),
+        help="Optional raw/unprotected MCP baseline URL.",
     )
     parser.add_argument(
         "--jwt-url", default=os.getenv("MCP_GATEWAY_JWT_URL", ""),
@@ -632,10 +983,35 @@ def _parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
         "--out-of-scope-project",
         default=os.getenv("MCP_BENCHMARK_OUT_OF_SCOPE_PROJECT", "OUTSIDE"),
     )
-    parser.add_argument("--samples", type=int, default=30, help="Latency samples per path.")
-    parser.add_argument("--warmup", type=int, default=5, help="Authenticated warm-up calls.")
+    parser.add_argument("--samples", type=int, default=200, help="Latency samples per path.")
+    parser.add_argument("--warmup", type=int, default=20, help="Warm-up requests per path.")
     parser.add_argument("--requests-per-client", type=int, default=5)
     parser.add_argument("--concurrency", type=int, nargs="+", default=[10, 50, 100])
+    parser.add_argument(
+        "--gateway-workers",
+        type=int,
+        default=int(os.getenv("MCP_GATEWAY_WORKERS", "1")),
+        help="Worker count configured on the measured gateway; recorded in results.",
+    )
+    parser.add_argument(
+        "--cold-start-command",
+        nargs=argparse.REMAINDER,
+        help="Command that starts a dedicated JWT-disabled gateway; place this option last.",
+    )
+    parser.add_argument(
+        "--cold-start-url",
+        default=os.getenv("MCP_GATEWAY_COLD_URL", ""),
+        help="URL for the dedicated cold-start gateway process.",
+    )
+    parser.add_argument("--cold-start-restarts", type=int, default=10)
+    parser.add_argument("--query-delay", type=float, default=0.0)
+    parser.add_argument("--mock-backend", action="store_true")
+    parser.add_argument("--mock-backend-port", type=int, default=8765)
+    parser.add_argument(
+        "--offline-guardrails",
+        action="store_true",
+        help="Evaluate only the local corpus and ablation; does not make HTTP requests.",
+    )
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument(
         "--burst-reset-delay",
@@ -653,7 +1029,9 @@ def _parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-async def _run(args: argparse.Namespace) -> dict[str, Any]:
+async def _run(
+    args: argparse.Namespace, mock_backend_url: str | None = None
+) -> dict[str, Any]:
     load_dotenv()
     if not args.jwt_url:
         raise ValueError("Set --jwt-url or MCP_GATEWAY_JWT_URL to a JWT-enabled gateway instance.")
@@ -666,7 +1044,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("Provide exactly three unique allowed project keys.")
     if args.out_of_scope_project.upper() in project_keys:
         raise ValueError("The out-of-scope project must not be in the allowed project list.")
-    consumer_profile = _ensure_benchmark_consumer(project_keys, rate_limit=60)
+    consumer_profile = _ensure_benchmark_consumer(project_keys, rate_limit=1000)
     api_key = os.environ["MCP_API_KEY"]
 
     headers = {
@@ -680,9 +1058,15 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     limits = httpx.Limits(max_connections=max(100, max(args.concurrency)))
     timeout = httpx.Timeout(args.timeout)
     async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
-        benchmark = GatewayBenchmarks(client, args.url, headers)
-        jwt_benchmark = GatewayBenchmarks(client, args.jwt_url, jwt_headers)
+        benchmark = GatewayBenchmarks(client, args.url, headers, args.query_delay)
+        jwt_benchmark = GatewayBenchmarks(client, args.jwt_url, jwt_headers, args.query_delay)
+        raw_benchmark = (
+            GatewayBenchmarks(client, args.raw_url, {})
+            if args.raw_url
+            else None
+        )
         latency_result = await benchmark.latency(
+            raw_benchmark,
             jwt_benchmark,
             jwt_headers,
             args.warmup,
@@ -694,6 +1078,12 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             "jwt_enabled_mcp_health_status",
         ):
             _assert_http_2xx(path_name, latency_result[path_name], args.samples)
+        if raw_benchmark is not None:
+            _assert_http_2xx(
+                "raw_unprotected_mcp",
+                latency_result["raw_unprotected_mcp"],
+                args.samples,
+            )
         if latency_result["first_authenticated_call"]["http_status"] != 200:
             raise ValueError(
                 "The first authenticated MCP call failed; latency results will not be written."
@@ -713,8 +1103,10 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 "samples": args.samples,
                 "warmup": args.warmup,
                 "concurrency": args.concurrency,
+                "gateway_worker_count": args.gateway_workers,
                 "requests_per_client": args.requests_per_client,
                 "burst_reset_delay_seconds": args.burst_reset_delay,
+                "burst_http_client": "fresh connection pool per concurrency tier",
                 "burst_skipped": args.skip_burst,
                 "rate_limit_window_seconds": int(
                     os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60")
@@ -724,11 +1116,36 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                     "teradata": int(os.getenv("RATE_LIMIT_TERADATA", "20")),
                     "snowflake": int(os.getenv("RATE_LIMIT_SNOWFLAKE", "30")),
                 },
-                "gateway_worker_count": 1,
+                "raw_gateway_url": args.raw_url or None,
+                "cold_start_command_configured": bool(args.cold_start_command),
+                "cold_start_restarts_requested": args.cold_start_restarts,
+                "query_delay_seconds": args.query_delay,
+                "mock_backend_url": mock_backend_url,
+                "mock_backend_enabled": args.mock_backend,
+                "registry_backend": (
+                    "local_in_memory"
+                    if os.getenv("MCP_BENCHMARK_LOCAL_REGISTRY", "").lower()
+                    in ("true", "1", "yes")
+                    else "mongodb"
+                ),
                 "note": "The script does not read or print credential values.",
             },
             "latency": latency_result,
         }
+        if args.cold_start_command:
+            cold_url = args.cold_start_url or args.url
+            result["cold_start"] = await _automated_cold_starts(
+                client,
+                args.cold_start_command,
+                cold_url,
+                headers,
+                args.cold_start_restarts,
+            )
+        else:
+            result["cold_start"] = {
+                "status": "not_run",
+                "reason": "Pass --cold-start-command to automate gateway restarts.",
+            }
         if not args.skip_query_probes:
             result["query_accuracy"] = await jwt_benchmark.query_accuracy(
                 project_keys, args.out_of_scope_project.upper()
@@ -738,23 +1155,78 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             for concurrency in args.concurrency:
                 if args.burst_reset_delay > 0:
                     await asyncio.sleep(args.burst_reset_delay)
-                result["burst_load"].append(
-                    await benchmark.burst(concurrency, args.requests_per_client)
-                )
+                async with httpx.AsyncClient(timeout=timeout, limits=limits) as burst_client:
+                    burst_benchmark = GatewayBenchmarks(
+                        burst_client, args.url, headers, args.query_delay
+                    )
+                    result["burst_load"].append(
+                        await burst_benchmark.burst(concurrency, args.requests_per_client)
+                    )
         return result
 
 
 def main(argv: Iterable[str] | None = None) -> int:
     args = _parse_args(argv)
+    if args.offline_guardrails:
+        project_keys = [key.strip().upper() for key in args.project_keys.split(",") if key.strip()]
+        if len(project_keys) != 3 or len(set(project_keys)) != 3:
+            print("Provide exactly three unique allowed project keys.", file=sys.stderr)
+            return 2
+        out_of_scope_project = args.out_of_scope_project.upper()
+        if out_of_scope_project in project_keys:
+            print(
+                "The out-of-scope project must not be in the allowed project list.",
+                file=sys.stderr,
+            )
+            return 2
+        query_accuracy = _offline_query_accuracy(project_keys, out_of_scope_project)
+        jql_cases = _build_jql_cases(project_keys, out_of_scope_project)
+        sql_cases = _build_sql_cases()
+        result = {
+            "metadata": {
+                "timestamp_utc": datetime.now(UTC).isoformat(),
+                "mode": "offline_guardrail_corpus",
+                "corpus_sources": [
+                    "OWASP SQL Injection Prevention Cheat Sheet",
+                    "OWASP MCP Top 10 (2025)",
+                    "PayloadsAllTheThings SQL Injection test-pattern categories",
+                ],
+                "adversarial_probe_count": sum(
+                    case["label"] == "malicious" for case in jql_cases + sql_cases
+                ),
+                "benign_probe_count": sum(
+                    case["label"] == "benign" for case in jql_cases + sql_cases
+                ),
+                "latency_protocol": {"steady_state_samples": args.samples, "warmup": args.warmup},
+                "cold_start_restarts_requested": args.cold_start_restarts,
+                "note": (
+                    "Offline validator results only; HTTP latency, cold-start, "
+                    "and burst measurements were not run."
+                ),
+            },
+            "query_accuracy": query_accuracy,
+            "latency": {"status": "not_run"},
+            "cold_start": {"status": "not_run"},
+            "burst_load": {"status": "not_run"},
+        }
+        rendered = json.dumps(result, indent=2, sort_keys=True)
+        print(rendered)
+        if args.output:
+            args.output.write_text(rendered + "\n", encoding="ascii")
+        return 0
+
     if (
         args.samples < 1
         or args.warmup < 0
         or args.requests_per_client < 1
         or args.burst_reset_delay < 0
+        or args.gateway_workers < 1
+        or args.cold_start_restarts < 1
+        or args.query_delay < 0
     ):
         print(
-            "samples and requests-per-client must be positive; "
-            "warmup and burst reset delay cannot be negative",
+            "samples, requests-per-client, workers, and restarts must be positive; "
+            "warmup, query delay, and burst reset delay cannot be negative",
             file=sys.stderr,
         )
         return 2
@@ -763,9 +1235,14 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 2
 
     try:
-        result = asyncio.run(_run(args))
-    except (httpx.HTTPError, ValueError) as exc:
-        print(f"benchmark failed: {exc}", file=sys.stderr)
+        if args.mock_backend:
+            with LocalMockBackend(port=args.mock_backend_port) as mock_backend:
+                args.mock_backend_url = mock_backend.base_url
+                result = asyncio.run(_run(args, mock_backend.base_url))
+        else:
+            result = asyncio.run(_run(args))
+    except (httpx.HTTPError, ValueError, OSError, RuntimeError) as exc:
+        print(f"benchmark failed ({type(exc).__name__}): {exc!r}", file=sys.stderr)
         return 1
 
     rendered = json.dumps(result, indent=2, sort_keys=True)

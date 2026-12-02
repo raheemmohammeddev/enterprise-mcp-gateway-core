@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+import gateway.ratelimit.limiter as limiter_module
 from gateway.ratelimit.limiter import (
     _call_timestamps,
     _check_consumer_rate_limit,
@@ -136,3 +137,36 @@ class TestRecording:
 
         assert len(_call_timestamps["neo4j"]) == 5
         assert len(_consumer_timestamps["test-consumer:neo4j"]) == 5
+
+
+class TestRedisBackend:
+    def test_redis_uses_one_atomic_two_key_script(self, monkeypatch):
+        class FakeRedis:
+            call = None
+
+            def eval(self, *args):
+                self.call = args
+                return [1, 0, 0]
+
+        fake = FakeRedis()
+        monkeypatch.setattr(limiter_module, "_get_redis_client", lambda: fake)
+        assert limiter_module._check_redis_rate_limit("jira", "consumer-a", 5) is None
+
+        script, key_count, global_key, consumer_key, *_ = fake.call
+        assert key_count == 2
+        assert "{jira}" in global_key and "{jira}" in consumer_key
+        assert "ZREMRANGEBYSCORE" in script
+        assert "ZADD" in script
+        assert "ZCARD" in script
+
+    def test_redis_rate_limit_result_reports_blocked_layer(self, monkeypatch):
+        class FakeRedis:
+            def eval(self, *args):
+                return [0, 2, 2]
+
+        monkeypatch.setattr(limiter_module, "_get_redis_client", lambda: FakeRedis())
+        result = limiter_module._check_redis_rate_limit("jira", "consumer-a", 5)
+        assert result is not None
+        assert result["error"] == "rate_limited"
+        assert result["limit_type"] == "consumer"
+        assert result["retry_after_seconds"] == 2

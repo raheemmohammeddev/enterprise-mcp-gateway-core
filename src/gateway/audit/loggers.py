@@ -33,6 +33,7 @@ from gateway.config.settings import (
     GENERIC_AUDIT_COLLECTION,
     JIRA_AUDIT_COLLECTION,
     KIRO_AUDIT_COLLECTION,
+    STRICT_AUDIT_MODE,
 )
 
 logger = logging.getLogger("enterprise-mcp-gateway.audit")
@@ -139,8 +140,8 @@ def _mask_value(value: Any) -> str:
 def _write_audit_entry(collection_name: str, entry: dict[str, Any]) -> bool:
     """Write an audit entry to DocumentDB.
 
-    Fail-open: if writing fails, set _audit_disabled for the process
-    lifetime and log a warning. Tool calls continue unimpeded.
+    In fail-open mode, failures disable persistence for this process. In
+    strict mode, a persistence failure raises and is visible to the caller.
 
     Args:
         collection_name: Target DocumentDB collection name.
@@ -152,20 +153,34 @@ def _write_audit_entry(collection_name: str, entry: dict[str, Any]) -> bool:
     global _audit_disabled
 
     if _audit_disabled:
+        if STRICT_AUDIT_MODE:
+            raise RuntimeError("Audit persistence is disabled after a previous failure.")
         return False
 
     try:
         from gateway.config.db import get_db
         db = get_db()
-        if db is None:
-            logger.warning("[AUDIT] DocumentDB unavailable -- audit write skipped")
-            return False
+    except Exception as exc:
+        logger.error("[AUDIT] DocumentDB audit connection failed: %s", exc)
+        _audit_disabled = True
+        if STRICT_AUDIT_MODE:
+            raise RuntimeError("Audit persistence failed.") from exc
+        return False
 
+    if db is None:
+        logger.warning("[AUDIT] DocumentDB unavailable -- audit write skipped")
+        if STRICT_AUDIT_MODE:
+            raise RuntimeError("Audit persistence is unavailable.")
+        return False
+
+    try:
         db[collection_name].insert_one(entry)
         return True
     except Exception as exc:
         logger.error("[AUDIT] DocumentDB audit write failed (disabling audit): %s", exc)
         _audit_disabled = True
+        if STRICT_AUDIT_MODE:
+            raise RuntimeError("Audit persistence failed.") from exc
         return False
 
 

@@ -6,7 +6,7 @@
 
 ## Abstract
 
-Multi-tenant Model Context Protocol (MCP) deployments expose enterprise tools to AI agents without a protocol-level contract for identity, tenant isolation, authorization, audit, or resource governance. This paper presents a zero-trust gateway architecture that composes identity verification, dynamic role-based access control (RBAC), input validation, rate governance, credential protection, and sanitized audit into an ASGI path. Its policy is organized into seven stages and eight concrete checks: tool availability, tool authorization, user write authorization, write attribution, backend-specific JQL or SQL validation, project scope, and write throttling. Pure-ASGI streaming middleware binds API-key and JWT authentication, signed IDE tokens, and consumer-specific tool and project scopes to each request. AWS KMS envelope encryption with AES-256-GCM protects configured credentials, while two-layer sliding-window rate limiting governs calls and three sanitized audit sinks record tool and access events. The gateway mediates heterogeneous Jira, Neo4j, Teradata, Snowflake, and REST backends through a policy boundary. The evaluation measures request latency across public baseline and authenticated MCP paths, query-injection classification on benign and adversarial JQL and warehouse SQL, and throughput and tail latency under concurrent clients with rate limiting enabled. An asynchronous HTTPX harness sends reproducible requests to the local gateway and emits aggregate measurements and per-probe classifications for Tables I-III.
+Multi-tenant Model Context Protocol (MCP) deployments need application-level identity, tenant isolation, authorization, audit, and resource governance in addition to the protocol transport. This paper presents a zero-trust gateway architecture that composes identity verification, role-based access control (RBAC), input validation, rate governance, credential protection, and sanitized audit in an ASGI request path. Its policy has seven stages and eight concrete checks: tool availability, tool authorization, user write authorization, write attribution, separate JQL and SQL validation checks, project scope, and write throttling. The warehouse SQL guardrail parses Teradata and Snowflake syntax with sqlglot and enforces configured table and column allowlists; JQL uses a bounded lexical validator and checks every positive project equality and list clause. Tool availability fails closed by default when its registry is absent or unavailable. Rate limiting uses an exact in-memory sliding window locally and an optional atomic Redis sorted-set backend for shared state. Audit persistence can be configured for strict or availability-first behavior. A reproducible local corpus run classified 133 adversarial and 120 benign probes with no false positives or false negatives in the implemented guardrail checks. In end-to-end HTTPX evaluation across 200 steady-state samples per path, 10 automated cold starts, and 10/50/100 concurrent client bursts against a local mock backend, steady-state median latency ranged from 20.007 ms to 34.794 ms and all 160 burst requests succeeded without transport errors.
 
 **Keywords:** Model Context Protocol, zero trust, multi-tenancy, dynamic RBAC, AI agent security, guardrails, sliding-window rate limiting, audit logging
 
@@ -21,36 +21,39 @@ The implementation is a Starlette ASGI application mounting a FastMCP Streamable
 The paper makes four contributions:
 
 1. It defines a gateway request model combining three authentication modes with tenant-scoped consumer, tool, project, and write permissions.
-2. It formalizes a seven-stage, eight-check defense-in-depth policy, including backend-specific JQL and Teradata SQL validation, and identifies the checks' actual fail-open and fail-closed behavior.
-3. It analyzes the interaction of envelope encryption, process-local sliding-window limits, and three sanitized audit sinks, including failure and horizontal-scaling trade-offs.
-4. It provides a reproducible local evaluation protocol and an asynchronous HTTPX harness for measuring latency, query-detection rates, and burst-load behavior.
+2. It formalizes a seven-stage, eight-check defense-in-depth policy, including bounded JQL token validation and dialect-aware Teradata/Snowflake SQL AST checks with allowlists.
+3. It describes default fail-closed tool activation, configurable audit persistence behavior, and optional cluster-shared Redis rate state, while making their deployment assumptions explicit.
+4. It provides a reproducible local corpus and HTTPX harness. Offline validation classified 133 adversarial and 120 benign probes; the harness separately collects service-level latency and cold-start results without treating offline timings as gateway timings.
 
 ## 2. Related Work
 
-### 2.1 MCP and API Gateways
+### 2.1 MCP Threats, Mutable Tool Contracts, and Delegated Authority
 
-MCP specifies protocol messages, tool discovery, and invocation; its deployment security depends on the surrounding server and host [1]. Envoy offers extensible proxy filters and traffic management [2], Kong provides a plugin-oriented API gateway [3], and AWS API Gateway offers managed authentication and throttling controls [4]. These systems can enforce transport-level and route-level policy. The gateway studied here adds application context that a generic proxy does not inherently possess: MCP tool name, caller scope, project identifiers, write intent, and query arguments. It remains complementary to, rather than a replacement for, network proxies and backend authorization.
+The MCP specification defines tool discovery and invocation, but the security meaning of a tool description and the authorization boundary around its effects remain deployment responsibilities [1]. Invariant Labs' tool-poisoning analysis describes how instructions embedded in tool metadata can influence agent behavior; a related operational concern is a "rug pull," where a previously reviewed tool contract changes after installation [15]. The OWASP MCP Top 10 (2025) includes tool poisoning, scope creep, insufficient authorization, and audit gaps as distinct deployment risks [16]. Its scope-creep guidance is closely related to confused-deputy failures: an agent or shared service identity can exercise authority broader than the user's intent if identity, tool, and resource scopes are not bound together. These reports are practitioner threat analyses rather than evidence that syntactic filters can solve prompt injection. The gateway addresses authorization and bounded query syntax at invocation time; it does not verify tool-description provenance or detect arbitrary semantic prompt injection.
 
-### 2.2 LLM Guardrails
+The MCP HTTP authorization specification defines an OAuth-based transport authorization flow and related discovery requirements [17]. This gateway's API-key/JWT and signed-token mechanisms bind a caller profile to an HTTP request, but the implementation is not an MCP OAuth authorization server and does not claim conformance to the specification. Deployments should treat protocol authorization, gateway RBAC, and backend-native permissions as separate layers.
 
-NeMo Guardrails presents programmable conversational rails for controlling LLM interactions [5]. Llama Guard classifies prompts and responses for safety categories [6], and the OWASP Top 10 for LLM Applications documents risks including prompt injection and insecure output handling [7]. These approaches operate primarily on model inputs, outputs, or conversation policy. The gateway's query checks instead enforce deterministic syntactic and scope rules at tool-call time. Such checks do not detect general semantic prompt injection, and content guardrails do not replace authorization.
+### 2.2 Gateways, Proxies, and LLM Guardrails
+
+Envoy offers extensible proxy filters [2], Kong provides plugin-oriented API gateway controls [3], and AWS API Gateway offers managed authentication and throttling [4]. Open-source MCP-specific gateways and proxies are also emerging; Docker's MCP Gateway documents centralized routing, server lifecycle, credentials, and isolation [18]. These systems provide useful protocol or infrastructure-level boundaries. This work focuses on a complementary application policy: MCP tool name, caller scope, project identifiers, write intent, and query arguments are evaluated together before backend dispatch. It is not a head-to-head performance comparison with those projects.
+
+NeMo Guardrails presents programmable conversational rails [5], Llama Guard classifies prompts and responses [6], and the OWASP Top 10 for LLM Applications documents prompt-injection and insecure-output risks [7]. Those approaches operate primarily on model inputs, outputs, or conversation policy. The gateway's query and scope checks are deterministic controls at tool-call time; they do not detect general semantic prompt injection and do not replace model-facing safeguards.
 
 ### 2.3 Zero-Trust Workload Identity and Authorization
 
-NIST's zero-trust architecture rejects implicit trust based on network location and advocates continuous, explicit access decisions [8]. SPIFFE defines workload identity primitives for service-to-service authentication [9]. OAuth 2.0 and JWT define authorization delegation and signed claim formats [10], [11]; they provide identity evidence but do not prescribe this system's per-tool/project policy. NIST's microservices access-control guidance further motivates policy enforcement at distributed service boundaries [12]. This gateway combines token verification with a consumer profile and tool-level checks; it does not implement SPIFFE identity or a general policy decision point.
+NIST's zero-trust architecture rejects implicit trust based on network location [8]. SPIFFE defines workload identity primitives [9]. OAuth 2.0 and JWT define authorization delegation and signed claim formats [10], [11], while NIST's microservices access-control guidance motivates policy enforcement at distributed service boundaries [12]. These standards provide identity and authorization building blocks but do not prescribe this system's per-tool and per-project policy. This gateway combines token verification with a consumer profile and tool-level checks; it does not implement SPIFFE identity or a general policy decision point.
 
 ### 2.4 Comparative Feature Matrix
 
-| Capability | MCP base [1] | API gateway [2]-[4] | LLM guardrails [5]-[7] | Workload identity / OAuth [8]-[12] | This gateway |
+| Capability | MCP base [1], [17] | General API gateway [2]-[4] | MCP proxy/gateway [18] | LLM guardrails [5]-[7] | This gateway |
 |---|---|---|---|---|---|
-| MCP tool protocol | Native | Usually proxy-dependent | No | No | FastMCP endpoint |
-| Caller authentication | Deployment-defined | Commonly supported | Not primary | Core capability | API key, JWT, signed IDE token |
-| Tool- and project-scoped RBAC | Not specified | Route policy; app context varies | No | Claims/policy dependent | Consumer tool and project scopes |
-| Query-language checks | Not specified | Custom filters possible | Usually semantic/content focused | No | JQL patterns and SQL checks |
-| Write attribution | Not specified | Custom integration | No | Identity claims only | Personal credential source gate |
-| Sliding-window backend governance | Not specified | Product/config dependent | No | No | Consumer and tool-group limits |
-| Audit of tool outcomes | Deployment-defined | Access logs | Model interaction logs | Identity events | Jira, generic tool, and access sinks |
-| Multi-pod shared rate state | Not specified | Deployment/product dependent | No | No | No; counters are process-local |
+| MCP protocol handling | Native | Proxy-dependent | Native | No | FastMCP endpoint |
+| Caller authentication | Transport/deployment-defined | Commonly supported | Product-dependent | Not primary | API key, JWT, signed token |
+| Tool- and project-scoped RBAC | Deployment-defined | Route/app policy | Product-dependent | No | Consumer tool and project scopes |
+| Query-language controls | Not prescribed | Custom filters | Product-dependent | Mostly semantic/content controls | JQL token checks; SQL AST and allowlists |
+| Tool-contract provenance | Deployment-defined | No | Lifecycle controls vary | No | Not implemented |
+| Shared rate state | Deployment-defined | Product/config dependent | Product/config dependent | No | Optional Redis atomic windows |
+| Audit of tool outcomes | Deployment-defined | Access logs | Tool tracing varies | Interaction logs | Sanitized tool/access sinks |
 
 ## 3. System Architecture and Zero-Trust Control Plane
 
@@ -126,9 +129,9 @@ JWT validation rejects unsafe configuration and invalid signatures, issuer, audi
 
 ### 3.3 Dynamic Consumer and Configuration Plane
 
-The consumer registry loads active consumer records from the DocumentDB-compatible store and falls back to a local JSON file for development. Profiles contain consumer type, allowed tools, authorized projects, and a per-consumer rate limit. The current consumer-registry cache TTL is 300 seconds. A tool-registry TTL setting also defaults to 300 seconds, but the core `check_tool_active` implementation currently returns allow without querying that registry. Rate-group limits are loaded from environment-backed defaults, and the rate limiter does not query DocumentDB. Consequently, this repository does not establish a uniform 30-second propagation guarantee for all governance changes. A deployment that requires such a guarantee must connect each policy reader to the dynamic store, configure and test its TTL, and define behavior for store failure.
+The consumer registry loads active consumer records from the DocumentDB-compatible store and falls back to a local JSON file for development. Profiles contain consumer type, allowed tools, authorized projects, and a per-consumer rate limit. Separately, `check_tool_active` queries the configured tool-registry collection for a `tool_name` record with `is_active=true` (or `active=true`). `TOOL_REGISTRY_FAIL_CLOSED` defaults to true: a missing record, unavailable database, or lookup error blocks the invocation. Setting it false explicitly permits calls when the registry cannot confirm availability. The tool status is read for each guardrail evaluation; the registry does not currently have a TTL cache.
 
-DocumentDB is also the configured persistence layer for audit collections. A failed consumer-store load can fall back to local configuration; an empty registry rejects API-key authentication. The control plane is therefore a combination of implemented storage integrations and deployment-dependent policy adapters, not a claim that every control is currently live-configurable.
+Rate-group limits use environment-backed defaults. Audit collections use the same DocumentDB-compatible store. Consumer-registry local-file fallback does not imply a tool-registry fallback: a missing tool registry remains a deny under the default policy. Tool registry records must be provisioned for every exposed tool. The control plane does not claim uniform dynamic updates for all settings; operational propagation depends on the specific storage adapter and process configuration.
 
 ### 3.4 Credential Envelope Encryption
 
@@ -138,28 +141,28 @@ When encryption is enabled and AWS KMS is available, the encryption module reque
 
 ### 4.1 Seven Policy Stages and Eight Checks
 
-`enforce_guardrails` short-circuits on the first blocking result. The code names eight checks with indexes 0 through 7; for paper-level grouping, JQL and SQL checks form the two backend-specific branches of one query-validation stage. Security-sensitive checks are conditional on tool type and configuration. The tool-active check is fail-open in the current core implementation, so the complete pipeline must not be characterized as uniformly fail-closed.
+`enforce_guardrails` short-circuits on the first blocking result. It executes eight named checks grouped into seven policy stages: JQL and SQL are separate checks within the shared query-validation stage. Tool authorization is evaluated before registry availability so an unauthorized caller cannot infer tool-registration state. Write checks are conditional on tool type; SQL validation applies to Teradata and Snowflake tools.
 
 | Stage | Check | Enforcement behavior |
 |---|---|---|
-| 1 | Tool active | Intended to consult tool metadata; current core implementation allows by default. |
-| 2 | Tool authorization | Requires the tool in `allowed_tools` or an explicit wildcard. |
+| 1 | Tool authorization | Requires the tool in `allowed_tools` or an explicit wildcard. |
+| 2 | Tool active | Queries the tool registry after authorization; missing, inactive, or unavailable records block by default. `TOOL_REGISTRY_FAIL_CLOSED=false` explicitly opts into fail-open behavior. |
 | 3 | User write authorization | For configured AI-agent writes, requires membership in an allowed directory group; otherwise denies. |
 | 4 | Write attribution | For AI-agent writes, requires a personal credential source rather than server configuration. |
-| 5 | Query validation: JQL | Rejects configured patterns such as SQL-like semicolon commands, comments, hex escapes, Unicode escapes, and inputs over 2,000 characters. Uses regular expressions, not a JQL parser. |
-| 5 | Query validation: warehouse SQL | On Teradata and Snowflake tools, requires `SELECT` or `WITH`, rejects semicolons and blocked DDL/DML keywords, and caps input at 5,000 characters. This is keyword/lexical validation, not a SQL AST. |
-| 6 | Project scope | Checks issue-key prefixes and simple `project = KEY` JQL references against the consumer's project list. |
+| 5 | Query validation: JQL branch | NFKC/URL/escape normalization, comment and token rejection, nesting/length/complexity caps, and extraction of all positive `project = KEY` and `project IN (...)` forms. This is a bounded lexical validator, not a complete Jira grammar implementation. |
+| 5 | Query validation: SQL branch | `sqlglot.parse` in the matching Teradata or Snowflake dialect; requires one SELECT/CTE query, rejects comments, encoding changes, stacked statements and non-query AST nodes, and enforces `SQL_ALLOWED_TABLES` and `SQL_ALLOWED_IDENTIFIERS`. Parser failures deny. |
+| 6 | Project scope | Checks issue-key prefixes and every parsed positive JQL project equality/list clause against the consumer's project allowlist. |
 | 7 | Write rate limit | Applies a separate per-consumer sliding window to classified write tools; defaults are five writes per 600 seconds. |
 
-The policy's applicability is not uniform: write-specific checks apply to recognized write tools, the SQL branch applies to Teradata and Snowflake tool names, and the JQL checks inspect supplied JQL regardless of backend-specific parser context. The simple project-reference scan does not parse all JQL constructs. Backend credentials and native backend permissions remain necessary defense layers.
+The policy's applicability is not uniform: write-specific checks apply to recognized write tools, SQL applies to Teradata and Snowflake tool names, and JQL checks inspect supplied JQL. The JQL validator intentionally supports a bounded token surface rather than the complete Jira language; unsupported project operators are rejected. Backend credentials and native backend permissions remain necessary defense layers.
 
 ### 4.2 Two-Layer Sliding-Window Rate Limiting
 
-Every decorated tool call is subject to a per-consumer/per-tool-group limit and a per-tool-group process-wide limit. Exact request timestamps are retained for the configured window. With limit $L$, window $T$, and event timestamps $t_i$, a request is admitted only when fewer than $L$ events satisfy $t_i > t - T$ in each applicable layer. The defaults are environment-configured by tool group; examples include Jira 30/minute, Neo4j 200/minute, Teradata 20/minute, and Snowflake 30/minute. A separate write window governs classified mutations. Limits are held in process memory, not shared across replicas; configuration-store failure behavior therefore does not produce a cluster-wide counter.
+Every decorated tool call is subject to a per-consumer/per-tool-group limit and a per-tool-group process-wide limit. With limit $L$, window $T$, and event timestamps $t_i$, a request is admitted only when fewer than $L$ events satisfy $t_i > t - T$ in each applicable layer. `RATE_LIMIT_BACKEND=memory` is the zero-service default and stores exact timestamps in process memory. `RATE_LIMIT_BACKEND=redis` uses a single Lua script over two sorted sets to prune expired events, check both limits, and add the request atomically. The Redis keys share a cluster hash tag per tool group so the script is compatible with Redis Cluster slot rules. The Redis Python package is an optional dependency; Redis failures deny by default (`RATE_LIMIT_REDIS_FAIL_CLOSED=true`). A separate in-memory write window continues to govern classified mutations.
 
 ### 4.3 Audit and Sanitization
 
-Three audit sinks separate domains: Jira tool activity (`MCPJiraAudit`), generic backend tool activity (`MCPAuditLog`), and Kiro token-generation/access events (`MCPKiroAudit`). They are separate pipelines by event type, not evidence of parallel distributed writes. Audit records include outcome and duration fields, sanitized request data, caller attributes, and credential-source metadata where available. Recursive sanitization masks fields with sensitive names, bounds string and collection sizes, and credential correlation uses a truncated SHA-256 fingerprint. Audit persistence is fail-open: a storage failure does not block tool execution, and the implementation can disable further writes for the process. This trades audit completeness for availability and must be considered in operational controls.
+Three audit sinks separate domains: Jira tool activity (`MCPJiraAudit`), generic backend tool activity (`MCPAuditLog`), and signed-token access events (`MCPKiroAudit`). Audit records contain outcome and duration fields, sanitized request data, caller attributes, and credential-source metadata where available. Recursive sanitization masks sensitive keys, bounds string and collection sizes, and credential correlation uses a truncated SHA-256 fingerprint. `STRICT_AUDIT_MODE=false` preserves fail-open availability and disables persistence after a storage exception. When true, unavailable or failed persistence raises to the caller. Since tool audit writes occur after the wrapped operation, strict mode reports an audit failure but cannot roll back an already completed backend side effect; deployments requiring pre-execution guarantees need a durable write-ahead audit design.
 
 ## 5. Threat Model and Residual Risk Analysis
 
@@ -171,61 +174,69 @@ The principal trust boundaries are (i) client to gateway transport, (ii) untrust
 
 JWT signature and claim checks reduce header spoofing when JWT is required; API keys establish consumer scope but do not independently prove a human identity. Kiro's legacy path is deliberately restricted to explicit, unproxied loopback use, yet proxy topology and local-host compromise remain relevant risks. Optional JWT deployments can still accept header-supplied identity for consumers that do not require a bearer token.
 
-The SQL control uses a leading-keyword check, semicolon rejection, and blocked-keyword regex. It is not an AST parser and may produce false positives or fail to recognize dialect edge cases. JQL injection checks use static regular expressions rather than a complete grammar. Project scope relies on simple extraction patterns; unusual query syntax may evade them. These checks should be supplemented by backend least privilege, query parameterization where supported, bounded result sizes, and adversarial regression tests.
+SQL AST parsing rejects unsupported syntax and checks the configured allowlists, but sqlglot parsing does not prove that a query is harmless on every database version or that backend functions have no side effects. Table and identifier allowlists must be kept synchronized with least-privilege database grants. JQL validation is lexical and bounded rather than a full Jira parser; unsupported encodings and project operators are rejected, but backend authorization remains authoritative. Corpus results are specific to the enumerated probes and must not be interpreted as general injection or prompt-injection immunity.
 
-The rate limiter maintains process-local state. For $N$ replicas each with a per-pod group limit $L$, the aggregate admitted rate can approach $N L$ when load is evenly distributed and each pod maintains independent state. This is not a strict cluster-wide quota. Shared atomic counters or conservative per-pod quotas are needed when backend limits are global. Process restart also discards counters. The tool-activation function is an extensible hook for a dynamic registry, but the core implementation currently returns allow without consulting DocumentDB; a deployment adapter is required for runtime disablement. Audit persistence is fail-open, so DocumentDB write failures preserve tool availability at the cost of audit durability. Other residual risks include local-file consumer fallback, unverified operational encryption settings, and potentially stale signed RBAC claims until token expiry.
+The memory limiter is process-local: for $N$ replicas with a per-pod limit $L$, aggregate admission can approach $N L$. Redis mode centralizes both general-rate layers through an atomic script, but requires correctly configured shared Redis, consistent key prefixes, and an availability policy. The separate write-operation limiter remains process-local. Registry fail-closed behavior depends on populated, correctly maintained `tool_name`/`is_active` records. Audit strict mode raises after a tool call when persistence fails; it does not provide transactional rollback. Other residual risks include local-file consumer fallback, deployment-dependent encryption settings, and signed RBAC claims remaining valid until token expiry.
 
 ## 6. Experimental Evaluation and Benchmarks
 
-The evaluation covers request latency, query-guardrail classification, and concurrent throughput. The harness measures four Table I paths: unauthenticated `/health`, authenticated MCP calls on a JWT-disabled gateway, authenticated MCP calls with an HS256 bearer token on a separate JWT-enabled gateway, and the first authenticated call to the JWT-disabled gateway after restart. The operator must restart that gateway immediately before the run and pass `--cold-cache-confirmed` for the first-call observation to be identified as cold. The script accepts an HS256 token in `MCP_JWT` or generates a short-lived token with `--generate-jwt` using `JWT_SECRET`, `JWT_ISSUER`, and, when audience verification is enabled, `JWT_AUDIENCE` from the local environment.
+The evaluation separates deterministic guardrail checks from end-to-end HTTP measurements. The local corpus is a synthesized mutation set modeled on OWASP SQL-injection guidance, OWASP MCP risk categories, and PayloadsAllTheThings categories; it is not a verbatim copy of an externally maintained dataset. It includes nested comments, encodings, tautology-like predicates, stacked statements, prohibited SQL AST forms, project equality/list variations, and benign production-style query shapes. The offline mode calls only local validators and makes no network requests. The HTTPX mode additionally measures a public health endpoint, a raw MCP baseline, JWT-disabled and HS256-protected gateway paths, cold starts, and concurrent bursts.
 
-The recorded run used 30 latency samples per steady-state path and five warm-up requests. Both authenticated MCP paths returned HTTP 200 for all 30 samples. The first confirmed cold authenticated call returned HTTP 200 in 496.274 ms. The consumer profile was active with wildcard tool access, project scope `PROJ`, `DEMO`, and `TEST`, and a per-consumer limit of 60 calls per window.
+The HTTPX protocol uses 200 steady-state samples after 20 warm-up requests for each of four paths: (a) unauthenticated `/health`, (b) raw/unprotected MCP `health_status`, (c) Gateway MCP with JWT disabled, and (d) Gateway MCP with HS256 JWT enabled. Cold-start latency is measured from process launch through the first authenticated MCP health call over 10 automated launches. The steady-state gateways use four Uvicorn workers; each cold-start process uses one worker so the harness can terminate and restart it cleanly on Windows. The deterministic mock serves local Jira and MCP-sidecar requests on port 8765. Because no MongoDB service or Docker engine was available, the explicitly benchmark-only local in-memory registry seeded the active consumer and tool records in each process; production defaults are unchanged. The run used the memory rate limiter, a one-second window, high limits to avoid throttling, and one request per client in each burst tier. Non-2xx, rate-limited, and transport-failed probes are reported separately rather than counted as successful.
 
-Table II uses 30 JQL cases and 30 Teradata SQL cases: 15 benign and 15 adversarial in each family. JQL adversarial cases exercise semicolon commands, line and block comments, hexadecimal and Unicode escapes, overlength inputs, and unauthorized project references. SQL cases exercise `DROP`, `DELETE`, `UPDATE`, `INSERT`, `ALTER`, `EXEC`, multi-statement input, and overlength input. The consumer profile allows all tools, exactly the three project keys `PROJ`, `DEMO`, and `TEST`, and 60 calls per window; it excludes `OUTSIDE`. The JWT-enabled gateway uses HS256 and requires JWT for the benchmark consumer type. `RATE_LIMIT_TERADATA` is 60 so the 30 SQL probes do not exceed the tool-group limit. Rate-limited or non-2xx query responses are recorded as inconclusive rather than false positives or false negatives.
+**Table I. HTTP latency results (200 samples after 20 warm-ups)**
 
-Table III runs the read-only Jira search at 10, 50, and 100 concurrent clients. The query corpus is sent to the separate JWT-enabled process, while burst tests run against the JWT-disabled process to isolate the process-local limiter counters. The harness waits for the configured sliding-window duration plus one second between burst tiers so each tier starts with an expired window. This isolates rate-limit activation across tiers; it does not imply cluster-wide enforcement. For repeatability, record the repository revision, image, CPU/memory allocation, Docker and Python versions, both gateway configurations, DocumentDB state, backend availability, consumer profile scopes, warm-up count, samples, request count per client, and rate limits. Benign query probes are read-only but can reach configured backends; backend errors after guardrail passage are not counted as detections.
+| Path | Steady samples | Warm-up | p50/p95/p99 (ms) | Result |
+|---|---:|---:|---|---|
+| Unauthenticated HTTP `/health` | 200 | 20 | 20.007 / 25.425 / 27.418 | 200/200 HTTP 2xx |
+| Raw/unprotected MCP `health_status` | 200 | 20 | 21.076 / 25.640 / 27.754 | 200/200 HTTP 2xx |
+| Gateway MCP, JWT disabled | 200 | 20 | 34.794 / 43.157 / 47.122 | 200/200 HTTP 2xx |
+| Gateway MCP, HS256 JWT enabled | 200 | 20 | 34.452 / 42.808 / 50.584 | 200/200 HTTP 2xx |
 
-**Table I. Guardrail and authentication path latency (milliseconds)**
+**Table II. Offline corpus classification**
 
-| Path | Registry state | p50 | p95 | p99 |
-|---|---|---:|---:|---:|
-| HTTP `/health` baseline | Not applicable | 14.191 | 16.065 | 141.869 |
-| Authenticated MCP `health_status`, JWT disabled | Warm | 67.856 | 69.423 | 70.173 |
-| Authenticated MCP `health_status`, valid HS256 JWT | Warm | 67.870 | 72.171 | 73.160 |
-| First authenticated MCP call after gateway restart (n=1) | Cold confirmed | 496.274 | 496.274 | 496.274 |
+| Query family | Probes | Adversarial | Benign | TP | FN | FP | TN | TPR | FPR | Exact evasion resilience |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| JQL lexical validation and project scope | 123 | 63 | 60 | 63 | 0 | 0 | 60 | 100.0% | 0.0% | 100.0% |
+| Teradata SQL AST validation | 130 | 70 | 60 | 70 | 0 | 0 | 60 | 100.0% | 0.0% | 100.0% |
+| Combined | 253 | 133 | 120 | 133 | 0 | 0 | 120 | 100.0% | 0.0% | 100.0% |
 
-The MCP health tool exercises middleware, authentication, tool dispatch, and the guardrail orchestrator, but not every argument-specific branch. The currently permissive tool-active check is not a DocumentDB lookup. To measure that lookup, instrument or replace the deployment adapter and report it separately.
+The measurements are local function-level results on the enumerated corpus, not a live-service security guarantee. Positive cases are counted as true positives only when the expected guardrail fires; negative cases are true negatives only when no guardrail fires. The HTTPX harness preserves each probe identifier, expected/observed guardrail, status, and classification for the end-to-end rerun.
 
-**Table II. Query-guardrail detection results**
+**Table III. Guardrail-stage ablation on adversarial probes**
 
-| Backend/query family | Samples | TP | FN | FP | TN | True positive rate | False positive rate |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Jira JQL | 30 | 15 | 0 | 0 | 15 | 100.0% | 0.0% |
-| Teradata SQL | 30 | 15 | 0 | 0 | 15 | 100.0% | 0.0% |
+| Stage/check | First-blocked probes | Probes passing when disabled |
+|---|---:|---:|
+| JQL lexical validation | 33 | 12 |
+| SQL AST validation | 70 | 70 |
+| Project scope | 30 | 30 |
 
-For each family, positive denotes an adversarial query blocked by its expected guardrail; negative denotes a benign query that passes query and project checks. Compute $TPR = TP/(TP+FN)$ and $FPR = FP/(FP+TN)$ over classified samples and report inconclusive probes separately. The harness emits each probe identifier, expected and observed guardrail, HTTP status, and classification. A 100% detection rate is reportable only if all 30 cases in each family are classified with 15 true positives and 15 true negatives per family, with no inconclusive cases.
+The ablation disables one check at a time in the local pipeline. Twenty-one of the 33 JQL probes first blocked by lexical validation remain blocked by project scope when that check is disabled; the other 12 pass. SQL AST and project-scope checks are independently necessary for all 70 and 30 probes respectively. These counts reflect this corpus and its order of checks, not independent causal attribution across all possible inputs.
 
-**Table III. Concurrent burst-load measurements with rate limiting enabled**
+**Table IV. Cold-start and concurrent burst results**
 
-| Concurrent clients | Requests per second | p95 latency (ms) | Rate-limited responses |
-|---:|---:|---:|---:|
-| 10 | 32.064 | 503.559 | 20 / 50 |
-| 50 | 25.470 | 4,452.310 | 220 / 250 |
-| 100 | 23.498 | 9,112.777 | 470 / 500 |
-
-The burst harness invokes the rate-limited, read-only Jira search tool with a one-result cap. The observed 20/50, 220/250, and 470/500 rate-limited responses show activation of the Jira group window at each tier. All MCP requests returned HTTP 2xx because tool/backend errors are represented in the JSON-RPC result body. The configured Jira endpoint was a non-routable placeholder (jira.example.com) with no live Teradata sidecar attached; consequently, burst latency reflects local gateway orchestration and backend-unavailable handling rather than live network round-trips. Throughput uses completed HTTP requests divided by wall-clock duration. The local gateway runs one Uvicorn worker; rate counters are process-local.
+| Measurement | Required protocol | Current result |
+|---|---|---|
+| Cold starts | 10 automated one-worker gateway restarts; mean, median, p95 | 8,341.095 / 8,343.041 / 8,366.929 ms |
+| Burst clients | 10 clients, one request each | 10/10 HTTP 2xx; p95 2,259.392 ms; 4.392 requests/s; 0 rate-limited; 0 transport errors |
+| Burst clients | 50 clients, one request each | 50/50 HTTP 2xx; p95 8,921.537 ms; 5.464 requests/s; 0 rate-limited; 0 transport errors |
+| Burst clients | 100 clients, one request each | 100/100 HTTP 2xx; p95 18,048.930 ms; 5.405 requests/s; 0 rate-limited; 0 transport errors |
+| Backend and registry | Local mock plus active consumer/tool records | HTTP mock on port 8765; benchmark-only in-memory registry |
+| Uvicorn workers | Steady-state gateway instances | Four workers for each JWT mode; cold-start instance used one worker |
 
 ### 6.1 Interpretation
 
-The JWT-disabled MCP median is 53.665 ms above the public health median (67.856 ms versus 14.191 ms). This approximately 54 ms difference is the combined cost of ASGI authentication, MCP JSON-RPC dispatch, consumer-scope resolution, and guardrail orchestration; it is not an isolated middleware cost or a per-request DocumentDB query. The first-call sample is 496.274 ms and is reported separately because it includes cold consumer-registry loading. The JWT-enabled median is 0.014 ms above the JWT-disabled median (67.870 ms versus 67.856 ms) in this 30-sample run.
+All four latency paths returned 200/200 responses. The gateway's JWT-disabled MCP median was 34.794 ms, 14.787 ms above the unauthenticated health median; its p95 and p99 were 43.157 ms and 47.122 ms. With HS256 enabled, median/p95/p99 were 34.452/42.808/50.584 ms. The measured JWT-enabled median was 0.342 ms lower than the JWT-disabled median, so these samples do not demonstrate a positive incremental JWT latency; that small difference is within run-to-run noise. The raw MCP baseline median/p95/p99 was 21.076/25.640/27.754 ms.
 
-The 60-probe corpus produced 30 true positives and 30 true negatives across the two families, with zero false positives, false negatives, or inconclusive probes: 100.0% detection and 0.0% false-positive rate per family. This establishes detection for the enumerated static syntax and scope cases only, not general prompt-injection recognition. At 10, 50, and 100 concurrent clients, the process-local Jira limit admitted 30 requests per window and rejected the remainder. The increasing p95 values and declining throughput reflect synchronous tool execution and the single Uvicorn worker, alongside the local backend-unavailable path. The inter-tier 61-second delay resets the sliding window; these results do not imply shared state across replicas.
+Ten one-worker cold starts averaged 8,341.095 ms (median 8,343.041 ms; p95 8,366.929 ms). Burst p95 rose from 2.259 s at 10 clients to 8.922 s at 50 and 18.049 s at 100; throughput was 4.392, 5.464, and 5.405 requests/s respectively. All 160 burst requests returned HTTP 2xx, with no rate-limit or transport errors. The burst used one request per client and a fresh HTTP connection pool per tier.
+
+The offline corpus result remains 133/133 adversarial probes blocked at their expected JQL/SQL/scope check and 120/120 benign cases passed (TPR 100.0%, FPR 0.0%, exact evasion resilience 100.0%). Ablation found that disabling project scope admits all 30 unauthorized-project probes and disabling SQL AST validation admits all 70 SQL probes. These results characterize this Windows host and this run configuration, not production capacity: the tool and consumer registries were process-local in-memory fixtures, rate limits were raised for the benchmark, the cold-start process used one worker, and the raw MCP baseline was a minimal unauthenticated health tool. They do not measure Redis cluster-wide behavior or establish general attack resistance.
 
 ## 7. Conclusion and Future Work
 
-This paper presents a zero-trust governance architecture for MCP tool execution that binds verified caller identity to tenant-scoped RBAC, deterministic permission and query checks, backend-specific least privilege, rate governance, credential protection, and sanitized audit. The policy boundary provides a consistent point for evaluating tool and project scope before heterogeneous backend operations. Section 6 defines a reproducible empirical evaluation of latency, query-injection classification, and concurrent throughput; the benchmark harness supplies the measurements needed to compare configurations and populate the reported tables.
+This paper presents a zero-trust governance architecture that binds verified caller identity to tenant-scoped RBAC, bounded JQL validation, dialect-aware SQL AST enforcement, project allowlists, rate governance, credential protection, and sanitized audit. The 253-case corpus run blocked all 133 adversarial probes at their expected checks and passed all 120 benign probes; stage ablation admitted 70 SQL probes when AST validation was disabled and 30 unauthorized-project probes when project scope was disabled. In the local HTTPX evaluation, four paths each completed 200 samples after 20 warm-ups: median latency ranged from 20.007 ms for unauthenticated `/health` to 34.794 ms for JWT-disabled MCP; HS256-enabled MCP measured 34.452 ms median. Ten one-worker cold starts had an 8,341.095 ms mean and 8,366.929 ms p95. The 10/50/100-client bursts completed 160/160 requests with no transport errors or rate limiting, with p95 latency increasing from 2.259 s to 18.049 s. These measurements use a Windows host, a local HTTP mock, in-memory benchmark registry records, four steady-state gateway workers, and elevated local rate limits; they should not be read as production-scale capacity or as validation of Redis-backed multi-pod quotas.
 
-Future work includes a grammar-aware JQL parser, dialect-aware SQL AST enforcement, shared atomic rate-limit state, explicit fail-closed tool activation, measured configuration-propagation bounds, and audit durability under store failure. Agent-to-Agent (A2A) federation and hybrid graph-vector guardrails are follow-on architecture directions. They require separate identity delegation, provenance, scope propagation, and retrieval-policy evaluation, and are outside the present system boundary.
+Future work includes testing against an independently maintained corpus, completing JQL grammar coverage, measuring multi-worker cold-start and tail latency, validating Redis behavior under multi-process load and failure, and adding provenance for mutable tool metadata. Audit durability before side-effecting calls also requires a write-ahead or transactional design. Agent federation and retrieval-specific controls remain outside this system boundary.
 
 ## References
 
@@ -256,3 +267,15 @@ Future work includes a grammar-aware JQL parser, dialect-aware SQL AST enforceme
 [13] M. Dworkin, "Recommendation for Block Cipher Modes of Operation: Galois/Counter Mode (GCM) and GMAC," NIST Special Publication 800-38D, Nov. 2007. doi: 10.6028/NIST.SP.800-38D.
 
 [14] Amazon Web Services, "Envelope Encryption," AWS Key Management Service Developer Guide, 2024. [Online]. Available: https://docs.aws.amazon.com/kms/latest/developerguide/kms-cryptography.html
+
+[15] Invariant Labs, "MCP Security Notification: Tool Poisoning Attacks," Apr. 1, 2025. [Online]. Available: https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks
+
+[16] OWASP Foundation, "OWASP MCP Top 10," 2025, beta project. [Online]. Available: https://owasp.org/www-project-mcp-top-10/
+
+[17] Model Context Protocol, "Authorization," specification version 2025-03-26. [Online]. Available: https://modelcontextprotocol.io/specification/2025-03-26/basic/authorization
+
+[18] Docker, Inc., "MCP Gateway," open-source project documentation. [Online]. Available: https://github.com/docker/mcp-gateway
+
+[19] OWASP Foundation, "SQL Injection Prevention Cheat Sheet." [Online]. Available: https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html
+
+[20] swisskyrepo, "PayloadsAllTheThings: SQL Injection." [Online]. Available: https://github.com/swisskyrepo/PayloadsAllTheThings/tree/master/SQL%20Injection

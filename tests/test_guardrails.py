@@ -24,19 +24,51 @@ from gateway.guardrails.pipeline import (
 
 @pytest.fixture(autouse=True)
 def generic_write_groups(monkeypatch):
+    import gateway.config.db as db_module
+
     monkeypatch.setattr(
         pipeline_module,
         "WRITE_AD_GROUPS",
         ["mcp-admins", "mcp-developers"],
     )
+    monkeypatch.setattr(pipeline_module, "TOOL_REGISTRY_FAIL_CLOSED", False)
+    monkeypatch.setattr(pipeline_module, "SQL_ALLOWED_TABLES", ["employees"])
+    monkeypatch.setattr(pipeline_module, "SQL_ALLOWED_IDENTIFIERS", ["id", "name"])
+    monkeypatch.setattr(db_module, "get_db", lambda: None)
 
 # ======================================================================
 # Guardrail 0: Tool Active Check
 # ======================================================================
 
 class TestToolActiveCheck:
-    def test_allows_by_default(self):
-        """Default implementation allows all tools (fail-open)."""
+    def test_active_tool_passes(self, monkeypatch):
+        class FakeCollection:
+            def find_one(self, query):
+                assert query == {"tool_name": "any_tool"}
+                return {"tool_name": "any_tool", "is_active": True}
+
+        monkeypatch.setattr(
+            "gateway.config.db.get_db",
+            lambda: {"mcp_tool_registry": FakeCollection()},
+        )
+        monkeypatch.setattr(pipeline_module, "TOOL_REGISTRY_FAIL_CLOSED", True)
+        assert check_tool_active("any_tool") is None
+
+    def test_missing_tool_fails_closed(self, monkeypatch):
+        class FakeCollection:
+            def find_one(self, query):
+                return None
+
+        monkeypatch.setattr(
+            "gateway.config.db.get_db",
+            lambda: {"mcp_tool_registry": FakeCollection()},
+        )
+        monkeypatch.setattr(pipeline_module, "TOOL_REGISTRY_FAIL_CLOSED", True)
+        result = check_tool_active("missing_tool")
+        assert result["guardrail"] == "tool_active"
+
+    def test_unavailable_registry_can_fail_open(self, monkeypatch):
+        monkeypatch.setattr(pipeline_module, "TOOL_REGISTRY_FAIL_CLOSED", False)
         assert check_tool_active("any_tool") is None
 
 
@@ -177,6 +209,9 @@ class TestJqlValidation:
 class TestSqlReadOnly:
     def test_select_passes(self):
         assert validate_sql_readonly("teradata_read_query", "SELECT * FROM employees") is None
+        assert validate_sql_readonly(
+            "teradata_read_query", "SELECT '-- not a comment' AS literal_value"
+        ) is None
 
     def test_with_passes(self):
         sql = "WITH cte AS (SELECT 1) SELECT * FROM cte"
@@ -195,7 +230,7 @@ class TestSqlReadOnly:
     def test_semicolon_blocks(self):
         result = validate_sql_readonly("teradata_read_query", "SELECT 1; SELECT 2")
         assert result is not None
-        assert "semicolons" in result["message"]
+        assert "Semicolons" in result["message"]
 
     def test_non_teradata_skipped(self):
         """Non-Teradata tools skip SQL validation."""
@@ -207,6 +242,36 @@ class TestSqlReadOnly:
 
     def test_empty_passes(self):
         assert validate_sql_readonly("teradata_read_query", "") is None
+
+    def test_snowflake_cte_is_allowed(self):
+        sql = "WITH cte_data AS (SELECT 1 AS value) SELECT value FROM cte_data"
+        assert validate_sql_readonly("snowflake_read_query", sql) is None
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT 1 /* nested /* comment */ */",
+            "SELECT 1 -- comment",
+            "SELECT * FROM employees WHERE id = 1 UNION ALL SELECT * FROM secrets",
+            "SELECT * FROM employees INTO OUTFILE 'x'",
+            r"SELECT \u0053YSTEM$ABORT_SESSION()",
+        ],
+    )
+    def test_obfuscation_or_prohibited_ast_is_rejected(self, sql):
+        assert validate_sql_readonly("snowflake_read_query", sql) is not None
+
+    def test_table_and_identifier_allowlists_are_enforced(self, monkeypatch):
+        monkeypatch.setattr(pipeline_module, "SQL_ALLOWED_TABLES", ["employees"])
+        monkeypatch.setattr(pipeline_module, "SQL_ALLOWED_IDENTIFIERS", ["name"])
+        assert validate_sql_readonly(
+            "teradata_read_query", "SELECT name FROM employees"
+        ) is None
+        assert validate_sql_readonly(
+            "teradata_read_query", "SELECT salary FROM employees"
+        ) is not None
+        assert validate_sql_readonly(
+            "teradata_read_query", "SELECT name FROM payroll"
+        ) is not None
 
 
 # ======================================================================
@@ -239,6 +304,26 @@ class TestProjectScope:
             jql="project = MYPROJ AND status = Open",
         )
         assert result is None
+
+    def test_jql_in_list_checks_every_project(self):
+        result = check_project_scope(
+            "get_jira_issues", ["PROJ"], jql="project IN (PROJ, OUTSIDE)"
+        )
+        assert result is not None
+        assert "OUTSIDE" in result["message"]
+
+    @pytest.mark.parametrize(
+        "jql",
+        [
+            "project = PROJ /* outer /* nested */ */",
+            "project = PROJ%20OR%20project%3DOTHER",
+            "project = 0x50524F4A",
+            "project = PROJ AND status = Open; project = OTHER",
+            "project = PROJ AND (status = Open",
+        ],
+    )
+    def test_structured_jql_rejects_evasion_and_invalid_scope(self, jql):
+        assert validate_jql_input("get_jira_issues", jql) is not None
 
 
 # ======================================================================

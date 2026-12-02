@@ -75,6 +75,8 @@ GATEWAY_CONFIG_COLLECTION: str = "mcp_gateway_config"
 JIRA_AUDIT_COLLECTION: str = "MCPJiraAudit"
 GENERIC_AUDIT_COLLECTION: str = "MCPAuditLog"
 KIRO_AUDIT_COLLECTION: str = "MCPKiroAudit"
+TOOL_REGISTRY_FAIL_CLOSED: bool = _bool("TOOL_REGISTRY_FAIL_CLOSED", True)
+STRICT_AUDIT_MODE: bool = _bool("STRICT_AUDIT_MODE", False)
 
 # ======================================================================
 # Redis
@@ -124,6 +126,9 @@ KIRO_TOKEN_AUDIENCE: str = os.getenv("KIRO_TOKEN_AUDIENCE", "kiro-mcp")
 # Rate Limiting
 # ======================================================================
 RATE_LIMIT_WINDOW_SECONDS: int = _int("RATE_LIMIT_WINDOW_SECONDS", 60)
+RATE_LIMIT_BACKEND: str = os.getenv("RATE_LIMIT_BACKEND", "memory").lower()
+RATE_LIMIT_REDIS_FAIL_CLOSED: bool = _bool("RATE_LIMIT_REDIS_FAIL_CLOSED", True)
+RATE_LIMIT_REDIS_KEY_PREFIX: str = os.getenv("RATE_LIMIT_REDIS_KEY_PREFIX", "mcp-gateway:rate")
 RATE_LIMIT_JIRA: int = _int("RATE_LIMIT_JIRA", 30)
 RATE_LIMIT_NEO4J: int = _int("RATE_LIMIT_NEO4J", 200)
 RATE_LIMIT_TERADATA: int = _int("RATE_LIMIT_TERADATA", 20)
@@ -132,6 +137,11 @@ RATE_LIMIT_DEFAULT: int = _int("RATE_LIMIT_DEFAULT", 59)
 # Write-specific rate limiting
 WRITE_RATE_LIMIT: int = _int("WRITE_RATE_LIMIT", 5)
 WRITE_RATE_LIMIT_WINDOW: int = _int("WRITE_RATE_LIMIT_WINDOW", 600)
+
+# SQL query allowlists. Empty allowlists deny queries that reference external
+# tables or columns; literal-only SELECT expressions remain available.
+SQL_ALLOWED_TABLES: list[str] = _list("SQL_ALLOWED_TABLES")
+SQL_ALLOWED_IDENTIFIERS: list[str] = _list("SQL_ALLOWED_IDENTIFIERS")
 
 # ======================================================================
 # Caching
@@ -154,7 +164,7 @@ TERADATA_MCP_ENABLED: bool = _bool("TERADATA_MCP_ENABLED", True)
 # ======================================================================
 # Jira (Project Management Backend)
 # ======================================================================
-JIRA_BASE_URL: str = os.getenv("JIRA_BASE_URL", "https://jira.example.com")
+JIRA_BASE_URL: str = os.getenv("JIRA_BASE_URL", "http://127.0.0.1:8765")
 JIRA_PAT: str = os.getenv("JIRA_PAT", "")
 JIRA_BACKEND: str = os.getenv("JIRA_BACKEND", "pat")
 
@@ -169,7 +179,7 @@ NEO4J_TIMEOUT_SECONDS: int = _int("NEO4J_TIMEOUT_SECONDS", 20)
 # ======================================================================
 # Teradata (Analytical Data Warehouse via MCP Sidecar)
 # ======================================================================
-TERADATA_MCP_URL: str = os.getenv("TERADATA_MCP_URL", "http://localhost:8001/mcp")
+TERADATA_MCP_URL: str = os.getenv("TERADATA_MCP_URL", "http://127.0.0.1:8765/mcp")
 TERADATA_MCP_TIMEOUT_SECONDS: int = _int("TERADATA_MCP_TIMEOUT_SECONDS", 30)
 
 # ======================================================================

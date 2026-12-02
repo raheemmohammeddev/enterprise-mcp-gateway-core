@@ -40,6 +40,7 @@ from gateway.security.consumer_registry import ConsumerProfile
 def no_documentdb(monkeypatch):
     """Keep the tests hermetic: no DocumentDB connection attempts."""
     monkeypatch.setattr(db_module, "get_db", lambda: None)
+    monkeypatch.setattr(pipeline_module, "TOOL_REGISTRY_FAIL_CLOSED", False)
 
 
 @pytest.fixture(autouse=True)
@@ -99,6 +100,16 @@ def pat_header_caller():
 # ======================================================================
 
 class TestUnauthorizedToolIsDenied:
+    def test_registry_state_is_not_disclosed_before_authorization(
+        self, scoped_caller, monkeypatch
+    ):
+        monkeypatch.setattr(pipeline_module, "TOOL_REGISTRY_FAIL_CLOSED", True)
+
+        result = neo4j_run_query("MATCH (n) RETURN n")
+
+        assert result["error"] == "forbidden"
+        assert result["guardrail"] == "tool_authorization"
+
     def test_neo4j_run_query_denied(self, scoped_caller):
         result = neo4j_run_query("MATCH (n) RETURN n")
         assert result["error"] == "forbidden"
