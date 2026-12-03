@@ -1,6 +1,14 @@
 # Model Context Protocol Gateway Core
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24765692.svg)](https://doi.org/10.5281/zenodo.24765692)
+[![SSRN](https://img.shields.io/badge/SSRN-Abstract%207779238-blue)](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7779238)
+[![ORCID](https://img.shields.io/badge/ORCID-0009--0009--1265--5921-a6ce39)](https://orcid.org/0009-0009-1265-5921)
+[![License: CC BY 4.0](https://img.shields.io/badge/Paper%20License-CC%20BY%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by/4.0/)
+
 A Starlette and FastMCP gateway for governed access to Jira, Neo4j, Teradata, and Snowflake tools. Jira is accessed through its REST API; the gateway exposes MCP Streamable HTTP and REST health/API endpoints. It provides API-key/JWT authentication, consumer-scoped tool and project permissions, query guardrails, sliding-window rate limits, credential encryption, and sanitized audit records.
+
+> **Research Preprint:** Raheem Mohammed, *"Zero-Trust Governance for Multi-Tenant Model Context Protocol Gateways,"* December 2, 2026.  
+> **Zenodo DOI:** [10.5281/zenodo.24765692](https://doi.org/10.5281/zenodo.24765692) | **SSRN:** [Abstract 7779238](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7779238)
 
 ## Capabilities
 
@@ -10,8 +18,8 @@ A Starlette and FastMCP gateway for governed access to Jira, Neo4j, Teradata, an
 | Backend interfaces | Jira REST API, Neo4j, Teradata, Snowflake; gateway REST endpoints |
 | Authentication | API key with optional/required JWT, signed IDE token, loopback-only legacy mode |
 | Authorization | Consumer tool lists, project scopes, and write-group checks |
-| Query validation | JQL patterns and read-only SQL checks for Teradata and Snowflake |
-| Rate limiting | Per-consumer and per-tool-group sliding windows |
+| Query validation | Bounded JQL lexical validation and `sqlglot` AST allowlist checks for Teradata and Snowflake |
+| Rate limiting | Per-consumer and per-tool-group sliding windows (in-memory or atomic Redis sorted-set backend) |
 | Audit | Jira, generic tool, and access-event pipelines with recursive redaction |
 | Secret storage | Optional AWS KMS envelope encryption using AES-256-GCM |
 | MCP resources/prompts | Neo4j schema resource and Cypher guidance prompt when Neo4j is enabled |
@@ -69,9 +77,9 @@ The default write groups are `mcp-admins` and `mcp-developers`. Example role nam
 
 ## Guardrails and Limits
 
-The guardrail pipeline checks tool activation, tool authorization, user write authorization, write attribution, JQL validation, warehouse SQL validation, project scope, and write rate. SQL checks permit one `SELECT` or `WITH` statement, reject blocked DDL/DML keywords and semicolons, and enforce a length bound. JQL checks are pattern-based and project extraction is intentionally simple; backend permissions remain required.
+The guardrail pipeline enforces seven stages and eight concrete checks: tool availability, tool authorization, user write authorization, write attribution, separate JQL and SQL validation checks, project scope, and write throttling. Warehouse SQL checks parse Teradata and Snowflake syntax via `sqlglot`, permit one `SELECT` or `WITH` statement, reject blocked DDL/DML keywords and semicolons, and enforce configured table and column allowlists (`SQL_ALLOWED_TABLES` and `SQL_ALLOWED_IDENTIFIERS`). JQL checks use a bounded lexical validator and verify every positive project equality and `IN` list clause against authorized project scopes; backend permissions remain required.
 
-Rate counters are held in process memory. Limits apply independently per gateway process and do not form a cluster-wide quota across replicas. The tool-activation hook currently allows by default; deployments requiring runtime disablement must connect the hook to their registry.
+Tool availability fails closed by default (`TOOL_REGISTRY_FAIL_CLOSED=true`) when a tool is absent from or unverifiable in the registry. Rate counters default to exact in-process sliding windows (`RATE_LIMIT_BACKEND=memory`) or can share state across replicas using an atomic Redis sorted-set backend (`RATE_LIMIT_BACKEND=redis`). Audit persistence supports configurable availability-first or strict (`STRICT_AUDIT_MODE=true`) enforcement.
 
 ## Environment Settings
 
@@ -143,4 +151,19 @@ Use separate gateway instances for the JWT-disabled and JWT-enabled paths. Start
 
 The cold-start command option consumes the remainder of the command line, so keep it last. It must target a dedicated port that is not already in use; the harness starts and stops it ten times. Use one worker for the cold-start command on Windows so termination leaves no worker subprocesses behind. Use `--skip-query-probes` and `--skip-burst` for an authentication-only smoke check. Burst tiers use a fresh HTTP connection pool per tier. Redis cluster-wide limit tests require `pip install .[redis]` and `RATE_LIMIT_BACKEND=redis`.
 
-See [docs/Gateway_MCP_Technical_Paper.md](docs/Gateway_MCP_Technical_Paper.md) for the architecture and evaluation framework.
+## Citation
+
+Architecture, threat model, and empirical evaluation details are documented in [docs/Gateway_MCP_Technical_Paper.md](docs/Gateway_MCP_Technical_Paper.md) and published on [Zenodo](https://doi.org/10.5281/zenodo.24765692) and [SSRN](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7779238). If you reference this architecture or benchmark suite, please cite:
+
+```bibtex
+@misc{mohammed2026zerotrustmcp,
+  author       = {Mohammed, Raheem},
+  title        = {Zero-Trust Governance for Multi-Tenant Model Context Protocol Gateways},
+  year         = {2026},
+  month        = dec,
+  publisher    = {Zenodo},
+  doi          = {10.5281/zenodo.24765692},
+  url          = {https://doi.org/10.5281/zenodo.24765692},
+  note         = {SSRN Abstract ID: 7779238; ORCID: 0009-0009-1265-5921}
+}
+```
