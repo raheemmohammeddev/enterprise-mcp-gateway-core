@@ -119,15 +119,40 @@ Tool availability fails closed by default (`TOOL_REGISTRY_FAIL_CLOSED=true`) whe
 
 ## Benchmarking
 
-The benchmark harness defaults to 200 steady-state samples after 20 warm-ups, builds 123 JQL and 130 SQL probes, computes TP/FN/FP/TN and stage ablation, and supports a local HTTP mock. An offline validator-only run needs no database or gateway:
+The benchmark harness defaults to 200 steady-state samples after 20 warm-ups, builds 123 JQL and 130 SQL probes, computes TP/FN/FP/TN and stage ablation, and supports a local HTTP mock. Existing stage ablation attributes JQL input validation, SQL AST validation, and project-scope enforcement; it is not a causal ablation of all eight guardrail checks. End-to-end runs also compare unmediated and fully mediated JQL/SQL calls at concurrent tiers, run a categorized guardrail efficacy matrix, and measure dual-tenant contention for 60 seconds. A local-registry gateway needs separate API keys for the benign and noisy tenants; generate both before starting the gateway workers so each worker seeds the same isolated records:
+
+```powershell
+$env:MCP_BENCHMARK_LOCAL_REGISTRY = "true"
+$env:MCP_API_KEY = [guid]::NewGuid().ToString("N")
+$env:MCP_BENCHMARK_NOISY_API_KEY = [guid]::NewGuid().ToString("N")
+$env:MCP_BENCHMARK_NOISY_RATE_LIMIT = "5"
+$env:RATE_LIMIT_JIRA = "1000"
+$env:RATE_LIMIT_TERADATA = "1000"
+$env:TERADATA_MCP_ENABLED = "true"
+```
+
+The memory limiter is process-local; use `RATE_LIMIT_BACKEND=redis` for distributed quotas. The noisy-neighbor report records which backend was active and does not treat prompt-injection or path-traversal payloads as defended unless a gateway check actually blocks them.
+
+An offline validator-only run needs no database or gateway:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_paper_benchmarks.py `
   --offline-guardrails `
-  --output paper-benchmarks.json
+  --json-out benchmarks/results_v1.1.0.json
 ```
 
+`--json-out` writes sorted-key JSON and, by default, a same-basename Markdown summary. Override the latter with `--markdown-out`.
+
 End-to-end runs use separate raw, JWT-disabled, and JWT-enabled MCP URLs. By default, the harness creates or reuses a `paper-benchmark` consumer and active tool records in the configured local database. For an isolated benchmark without MongoDB, set `MCP_BENCHMARK_LOCAL_REGISTRY=true` before starting the gateway processes and the harness, and launch the gateways with `benchmarks.local_benchmark_apps:gateway_app --factory`. This benchmark-only adapter seeds process-local consumer and tool records; it does not change production registry behavior. Set `JIRA_BASE_URL=http://127.0.0.1:8765` and `TERADATA_MCP_URL=http://127.0.0.1:8765/mcp` before starting gateway processes; `--mock-backend` runs the deterministic mock on that port for the duration of the benchmark.
+
+Run the raw MCP baseline from the same local mock backend with:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn benchmarks.local_benchmark_apps:raw_mcp_app `
+  --factory --host 127.0.0.1 --port 8102 --workers 4
+```
+
+It forwards Jira and Teradata tool calls directly to the mock without gateway middleware.
 
 Use separate gateway instances for the JWT-disabled and JWT-enabled paths. Start each measured gateway with the worker count you intend to report (for example `--workers 4`); the app CLI and Uvicorn factory mode support multiple workers. Configure the JWT instance with `JWT_AUTH_ENABLED=true`, `JWT_ALGORITHMS=HS256`, and `JWT_REQUIRED_CONSUMER_TYPES=rest-api`.
 
@@ -142,14 +167,17 @@ Use separate gateway instances for the JWT-disabled and JWT-enabled paths. Start
   --gateway-workers 4 `
   --requests-per-client 1 `
   --concurrency 10 50 100 `
+  --isolation-duration-seconds 60 `
+  --noisy-concurrency 20 `
   --burst-reset-delay 1 `
   --timeout 60 `
   --mock-backend `
-  --output paper-benchmarks.json `
+  --json-out benchmarks/results_v1.1.0.json `
+  --markdown-out benchmarks/results_v1.1.0.md `
   --cold-start-command .\.venv\Scripts\python.exe -m uvicorn benchmarks.local_benchmark_apps:gateway_app --factory --host 127.0.0.1 --port 8103 --workers 1
 ```
 
-The cold-start command option consumes the remainder of the command line, so keep it last. It must target a dedicated port that is not already in use; the harness starts and stops it ten times. Use one worker for the cold-start command on Windows so termination leaves no worker subprocesses behind. Use `--skip-query-probes` and `--skip-burst` for an authentication-only smoke check. Burst tiers use a fresh HTTP connection pool per tier. Redis cluster-wide limit tests require `pip install .[redis]` and `RATE_LIMIT_BACKEND=redis`.
+The cold-start command option consumes the remainder of the command line, so keep it last. It must target a dedicated port that is not already in use; the harness starts and stops it ten times. Use one worker for the cold-start command on Windows so termination leaves no worker subprocesses behind. Use `--skip-query-probes`, `--skip-burst`, `--skip-control-plane`, and `--skip-noisy-neighbor` for an authentication-only smoke check. Burst tiers use a fresh HTTP connection pool per tier. Redis cluster-wide limit tests require `pip install .[redis]` and `RATE_LIMIT_BACKEND=redis`.
 
 ## Citation
 

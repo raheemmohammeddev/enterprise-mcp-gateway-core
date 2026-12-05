@@ -68,28 +68,45 @@ class LocalRegistryDatabase:
             for key in os.getenv("MCP_BENCHMARK_PROJECTS", "PROJ,DEMO,TEST").split(",")
             if key.strip()
         ]
+        consumers = []
+        if api_key:
+            consumers.append(
+                {
+                    "api_key": api_key,
+                    "consumer": consumer,
+                    "type": "rest-api",
+                    "allowed_tools": ["*"],
+                    "projects": project_keys,
+                    "rate_limit": int(os.getenv("MCP_BENCHMARK_RATE_LIMIT", "1000")),
+                    "is_active": True,
+                }
+            )
+        noisy_api_key = os.getenv("MCP_BENCHMARK_NOISY_API_KEY", "")
+        if noisy_api_key:
+            consumers.append(
+                {
+                    "api_key": noisy_api_key,
+                    "consumer": os.getenv(
+                        "MCP_BENCHMARK_NOISY_CONSUMER", "paper-benchmark-noisy"
+                    ),
+                    "type": "rest-api",
+                    "allowed_tools": ["*"],
+                    "projects": project_keys,
+                    "rate_limit": int(
+                        os.getenv("MCP_BENCHMARK_NOISY_RATE_LIMIT", "5")
+                    ),
+                    "is_active": True,
+                }
+            )
         self.collections = {
-            "mcp_consumers": LocalRegistryCollection(
-                [
-                    {
-                        "api_key": api_key,
-                        "consumer": consumer,
-                        "type": "rest-api",
-                        "allowed_tools": ["*"],
-                        "projects": project_keys,
-                        "rate_limit": 1000,
-                        "is_active": True,
-                    }
-                ]
-                if api_key
-                else []
-            ),
+            "mcp_consumers": LocalRegistryCollection(consumers),
             "mcp_tool_registry": LocalRegistryCollection(
                 [
                     {"tool_name": name, "is_active": True}
                     for name in (
                         "health_status",
                         "get_jira_issues",
+                        "jira_get_issue_details",
                         "teradata_read_query",
                     )
                 ]
