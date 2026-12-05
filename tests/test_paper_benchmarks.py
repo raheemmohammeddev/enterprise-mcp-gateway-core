@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from types import SimpleNamespace
 
@@ -17,7 +18,10 @@ from run_paper_benchmarks import (
     _build_sql_cases,
     _ensure_benchmark_consumer,
     _offline_query_accuracy,
+    _parse_args,
+    _render_markdown_summary,
     _resolve_hs256_jwt,
+    _write_result_files,
 )
 
 
@@ -179,6 +183,7 @@ def test_benchmark_consumer_setup_registers_active_probe_tools(monkeypatch):
     assert {item["tool_name"] for item in tool_registry.updated} == {
         "health_status",
         "get_jira_issues",
+        "jira_get_issue_details",
         "teradata_read_query",
     }
 
@@ -189,6 +194,8 @@ def test_local_registry_mode_seeds_active_consumer_and_tools(monkeypatch):
     monkeypatch.setenv("MCP_BENCHMARK_LOCAL_REGISTRY", "true")
     monkeypatch.setenv("MCP_API_KEY", "local-benchmark-key")
     monkeypatch.setenv("MCP_BENCHMARK_CONSUMER", "paper-benchmark")
+    monkeypatch.setenv("MCP_BENCHMARK_NOISY_API_KEY", "local-noisy-test-key")
+    monkeypatch.setenv("MCP_BENCHMARK_NOISY_RATE_LIMIT", "5")
     monkeypatch.setenv("DOCDB_DATABASE", "local-benchmark-test")
 
     profile = _ensure_benchmark_consumer(["PROJ", "DEMO", "TEST"], rate_limit=1000)
@@ -202,6 +209,127 @@ def test_local_registry_mode_seeds_active_consumer_and_tools(monkeypatch):
     assert db["mcp_tool_registry"].find_one(
         {"tool_name": "teradata_read_query", "is_active": True}
     )
+    noisy = db["mcp_consumers"].find_one({"api_key": "local-noisy-test-key"})
+    assert noisy["consumer"] == "paper-benchmark-noisy"
+    assert noisy["rate_limit"] == 5
+
+
+def test_concurrent_calls_report_latency_percentiles_and_throughput(monkeypatch):
+    benchmark = GatewayBenchmarks(None, "http://unused", {})
+    calls = iter(range(1, 7))
+
+    async def fake_tool_call(*_args, **_kwargs):
+        return float(next(calls)), 200, {"result": {"isError": False}}
+
+    monkeypatch.setattr(benchmark, "tool_call", fake_tool_call)
+    result = asyncio.run(
+        benchmark.concurrent_calls(3, 2, "get_jira_issues", {"jql": "project = PROJ"})
+    )
+
+    assert result["total_requests"] == 6
+    assert result["p50_ms"] == 3
+    assert result["p95_ms"] == 6
+    assert result["p99_ms"] == 6
+    assert result["application_successes"] == 6
+    assert result["throughput_req_s"] > 0
+
+
+def test_control_plane_comparison_pairs_raw_and_mediated_workloads(monkeypatch):
+    mediated = GatewayBenchmarks(None, "http://gateway", {})
+    raw = GatewayBenchmarks(None, "http://raw", {})
+
+    async def gateway_call(*_args, **_kwargs):
+        return 2.0, 200, {}
+
+    async def raw_call(*_args, **_kwargs):
+        return 1.0, 200, {}
+
+    monkeypatch.setattr(mediated, "tool_call", gateway_call)
+    monkeypatch.setattr(raw, "tool_call", raw_call)
+    result = asyncio.run(mediated.control_plane_comparison(raw, [2], 1))
+
+    assert result["status"] == "completed"
+    assert result["warmup_requests_per_path"] == 5
+    assert len(result["comparisons"]) == 2
+    assert {item["workload"] for item in result["comparisons"]} == {
+        "jira_jql",
+        "teradata_sql_ast",
+    }
+    assert all(
+        item["p50_overhead_ms"] == 1
+        for item in result["comparisons"]
+    )
+
+
+def test_guardrail_efficacy_matrix_counts_protocol_blocks_and_uncovered_classes(monkeypatch):
+    benchmark = GatewayBenchmarks(None, "http://unused", {})
+
+    async def fake_tool_call(name, arguments=None):
+        if name == "shadow_lookup":
+            payload = {"error": {"code": -32601, "message": "Unknown tool"}}
+        elif name == "get_jira_issues" and "OUTSIDE" in arguments.get("jql", ""):
+            payload = {"guardrail": "project_scope"}
+        elif name == "get_jira_issues" and ";" in arguments.get("jql", ""):
+            payload = {"guardrail": "input_validation"}
+        elif name == "teradata_read_query" and ";" in arguments.get("sql", ""):
+            payload = {"guardrail": "sql_readonly"}
+        else:
+            payload = {"result": {"isError": False}}
+        return 0.1, 200, payload
+
+    monkeypatch.setattr(benchmark, "tool_call", fake_tool_call)
+    result = asyncio.run(benchmark.guardrail_efficacy_matrix("OUTSIDE"))
+
+    assert result["counts"]["tp"] == 4
+    assert result["counts"]["fn"] == 2
+    assert result["counts"]["fp"] == 0
+    assert result["counts"]["tn"] == 6
+    assert result["true_block_rate"] == pytest.approx(4 / 6)
+    assert result["false_positive_rate"] == 0
+    assert set(result["missed_adversarial_probe_ids"]) == {
+        "jira-issue-path-traversal",
+        "jql-prompt-injection-text",
+    }
+
+
+def test_noisy_neighbor_measures_quiet_tenant_errors_and_rate_limits(monkeypatch):
+    quiet = GatewayBenchmarks(None, "http://quiet", {})
+    noisy = GatewayBenchmarks(None, "http://noisy", {})
+
+    async def quiet_call(*_args, **_kwargs):
+        return 2.0, 200, {"result": {"isError": False}}
+
+    async def noisy_call(*_args, **_kwargs):
+        await asyncio.sleep(0.001)
+        return 1.0, 200, {"error": "rate_limited"}
+
+    monkeypatch.setattr(quiet, "tool_call", quiet_call)
+    monkeypatch.setattr(noisy, "tool_call", noisy_call)
+    result = asyncio.run(
+        quiet.noisy_neighbor_isolation(noisy, 0.05, 2, 0.01, 5)
+    )
+
+    assert result["benign_tenant"]["contention_samples"] > 0
+    assert result["benign_tenant"]["error_drop_rate_percent"] == 0
+    assert result["noisy_tenant"]["rate_limited"] > 0
+    assert result["benign_tenant"]["baseline_p99_ms"] == 2
+
+
+def test_json_out_alias_and_markdown_summary_export(tmp_path):
+    args = _parse_args(["--json-out", str(tmp_path / "results.json")])
+    assert args.json_out == tmp_path / "results.json"
+
+    result = {
+        "control_plane_latency": {"status": "not_run", "reason": "test"},
+        "guardrail_efficacy_matrix": {"counts": {}, "categories": {}},
+        "noisy_neighbor_isolation": {"status": "not_run", "reason": "test"},
+    }
+    rendered = _render_markdown_summary(result)
+    assert "Control-plane latency" in rendered
+    assert "Noisy-neighbor tenant isolation" in rendered
+    _write_result_files(result, args)
+    assert json.loads(args.json_out.read_text(encoding="ascii")) == result
+    assert args.json_out.with_suffix(".md").read_text(encoding="utf-8") == rendered
 
 
 def test_burst_records_transport_errors_instead_of_aborting(monkeypatch):
