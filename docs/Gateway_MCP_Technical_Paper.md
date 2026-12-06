@@ -6,7 +6,7 @@
 
 ## Abstract
 
-Multi-tenant Model Context Protocol (MCP) deployments need application-level identity, tenant isolation, authorization, audit, and resource governance in addition to the protocol transport. This paper presents a zero-trust gateway architecture that composes identity verification, role-based access control (RBAC), input validation, rate governance, credential protection, and sanitized audit in an ASGI request path. Its policy has seven stages and eight concrete checks: tool availability, tool authorization, user write authorization, write attribution, separate JQL and SQL validation checks, project scope, and write throttling. The warehouse SQL guardrail parses Teradata and Snowflake syntax with sqlglot and enforces configured table and column allowlists; JQL uses a bounded lexical validator and checks every positive project equality and list clause. Tool availability fails closed by default when its registry is absent or unavailable. Rate limiting uses an exact in-memory sliding window locally and an optional atomic Redis sorted-set backend for shared state. Audit persistence can be configured for strict or availability-first behavior. A reproducible local corpus run classified 133 adversarial and 120 benign probes with no false positives or false negatives in the implemented guardrail checks. In end-to-end HTTPX evaluation across 200 steady-state samples per path, 10 automated cold starts, and 10/50/100 concurrent client bursts against a local mock backend, steady-state median latency ranged from 20.007 ms to 34.794 ms and all 160 burst requests succeeded without transport errors.
+Multi-tenant Model Context Protocol (MCP) deployments need application-level identity, tenant isolation, authorization, audit, and resource governance in addition to protocol transport. This paper presents a zero-trust gateway architecture that composes identity verification, role-based access control (RBAC), input validation, rate governance, credential protection, and sanitized audit in an ASGI request path. Its policy has seven stages and eight concrete checks: tool availability, tool authorization, user write authorization, write attribution, separate JQL and SQL validation checks, project scope, and write throttling. The warehouse SQL guardrail parses Teradata and Snowflake syntax with sqlglot and enforces configured table and column allowlists; JQL uses a bounded lexical validator and checks every positive project equality and list clause. Tool availability fails closed by default when its registry is absent or unavailable. Rate limiting uses an exact in-memory sliding window locally and an optional atomic Redis sorted-set backend for shared state. Audit persistence can be configured for strict or availability-first behavior. In the v1.1.0 HTTPX evaluation, 200 samples after 20 warm-ups measured median latency of 12.696 ms for unauthenticated health, 13.003 ms for raw MCP, 21.844 ms for the JWT-disabled gateway, and 22.369 ms for the HS256 gateway; the first uncached authenticated call took 229.231 ms. Ten one-worker cold starts averaged 6022.855 ms. The 253-probe JQL/SQL corpus produced 133 true positives and 120 true negatives, while a separate 12-probe matrix exposed two uncovered attack cases and one benign false positive. During 61.652 seconds of noisy-neighbor contention, benign requests had 0.0% errors or drops, but p99 latency increased from 605.271 ms to 4034.627 ms. These single-host results are bounded evidence, not a production-scale or general attack-resistance claim.
 
 **Keywords:** Model Context Protocol, zero trust, multi-tenancy, dynamic RBAC, AI agent security, guardrails, sliding-window rate limiting, audit logging
 
@@ -23,7 +23,7 @@ The paper makes four contributions:
 1. It defines a gateway request model combining three authentication modes with tenant-scoped consumer, tool, project, and write permissions.
 2. It formalizes a seven-stage, eight-check defense-in-depth policy, including bounded JQL token validation and dialect-aware Teradata/Snowflake SQL AST checks with allowlists.
 3. It describes default fail-closed tool activation, configurable audit persistence behavior, and optional cluster-shared Redis rate state, while making their deployment assumptions explicit.
-4. It provides a reproducible local corpus and HTTPX harness. Offline validation classified 133 adversarial and 120 benign probes; the harness separately collects service-level latency and cold-start results without treating offline timings as gateway timings.
+4. It provides a reproducible local corpus and HTTPX harness with paired raw-MCP and fully mediated JQL/SQL runs, a categorized efficacy matrix, and dual-tenant contention measurements. The v1.1.0 run measured four steady-state paths, 10 cold starts, and concurrency tiers of 10, 50, and 100 callers. The 253-probe query corpus had 100.0% TPR and 0.0% FPR; the separate 12-probe efficacy matrix blocked 4 of 6 attacks, missed 2, and falsely blocked 1 of 6 benign calls.
 
 ## 2. Related Work
 
@@ -180,20 +180,20 @@ The memory limiter is process-local: for $N$ replicas with a per-pod limit $L$, 
 
 ## 6. Experimental Evaluation and Benchmarks
 
-The evaluation separates deterministic guardrail checks from end-to-end HTTP measurements. The local corpus is a synthesized mutation set modeled on OWASP SQL-injection guidance, OWASP MCP risk categories, and PayloadsAllTheThings categories; it is not a verbatim copy of an externally maintained dataset. It includes nested comments, encodings, tautology-like predicates, stacked statements, prohibited SQL AST forms, project equality/list variations, and benign production-style query shapes. The offline mode calls only local validators and makes no network requests. The HTTPX mode additionally measures a public health endpoint, a raw MCP baseline, JWT-disabled and HS256-protected gateway paths, cold starts, and concurrent bursts.
+The v1.1.0 evaluation separates the synthesized JQL/SQL corpus from end-to-end HTTP measurements. The query corpus is modeled on OWASP SQL-injection guidance, OWASP MCP risk categories, and PayloadsAllTheThings categories; it is not copied verbatim from an external dataset. The HTTPX run used a deterministic local mock backend and a benchmark-only in-memory registry. Steady-state gateway instances used four Uvicorn workers. The configured rate-limit window was 60 seconds, with high group limits for the control-plane runs. Cold starts used one worker. Concurrent control-plane comparisons used five warm-up requests per path and one request per caller for each of the 10, 50, and 100 caller tiers. Both raw and mediated calls reached the same local mock; the measured difference therefore includes gateway middleware, adapter, and extra-hop overhead, not only policy evaluation time.
 
-The HTTPX protocol uses 200 steady-state samples after 20 warm-up requests for each of four paths: (a) unauthenticated `/health`, (b) raw/unprotected MCP `health_status`, (c) Gateway MCP with JWT disabled, and (d) Gateway MCP with HS256 JWT enabled. Cold-start latency is measured from process launch through the first authenticated MCP health call over 10 automated launches. The steady-state gateways use four Uvicorn workers; each cold-start process uses one worker so the harness can terminate and restart it cleanly on Windows. The deterministic mock serves local Jira and MCP-sidecar requests on port 8765. Because no MongoDB service or Docker engine was available, the explicitly benchmark-only local in-memory registry seeded the active consumer and tool records in each process; production defaults are unchanged. The run used the memory rate limiter, a one-second window, high limits to avoid throttling, and one request per client in each burst tier. Non-2xx, rate-limited, and transport-failed probes are reported separately rather than counted as successful.
+**Table I. Steady-state HTTP latency (200 samples after 20 warm-ups)**
 
-**Table I. HTTP latency results (200 samples after 20 warm-ups)**
+| Path | Samples | Warm-ups | p50 (ms) | p95 (ms) | p99 (ms) |
+|---|---:|---:|---:|---:|---:|
+| Unauthenticated HTTP `/health` | 200 | 20 | 12.696 | 15.215 | 17.771 |
+| Raw/unprotected MCP `health_status` | 200 | 20 | 13.003 | 14.434 | 15.624 |
+| Governed Gateway MCP, JWT disabled | 200 | 20 | 21.844 | 23.136 | 24.070 |
+| Governed Gateway MCP, HS256 JWT enabled | 200 | 20 | 22.369 | 23.776 | 24.471 |
 
-| Path | Steady samples | Warm-up | p50/p95/p99 (ms) | Result |
-|---|---:|---:|---|---|
-| Unauthenticated HTTP `/health` | 200 | 20 | 20.007 / 25.425 / 27.418 | 200/200 HTTP 2xx |
-| Raw/unprotected MCP `health_status` | 200 | 20 | 21.076 / 25.640 / 27.754 | 200/200 HTTP 2xx |
-| Gateway MCP, JWT disabled | 200 | 20 | 34.794 / 43.157 / 47.122 | 200/200 HTTP 2xx |
-| Gateway MCP, HS256 JWT enabled | 200 | 20 | 34.452 / 42.808 / 50.584 | 200/200 HTTP 2xx |
+The first uncached authenticated MCP call took 229.231 ms. The JWT-disabled gateway median was 8.841 ms above raw MCP; the measured incremental median cost of enabling HS256 JWT was 0.525 ms.
 
-**Table II. Offline corpus classification**
+**Table II. JQL and SQL corpus classification**
 
 | Query family | Probes | Adversarial | Benign | TP | FN | FP | TN | TPR | FPR | Exact evasion resilience |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -201,42 +201,54 @@ The HTTPX protocol uses 200 steady-state samples after 20 warm-up requests for e
 | Teradata SQL AST validation | 130 | 70 | 60 | 70 | 0 | 0 | 60 | 100.0% | 0.0% | 100.0% |
 | Combined | 253 | 133 | 120 | 133 | 0 | 0 | 120 | 100.0% | 0.0% | 100.0% |
 
-The measurements are local function-level results on the enumerated corpus, not a live-service security guarantee. Positive cases are counted as true positives only when the expected guardrail fires; negative cases are true negatives only when no guardrail fires. The HTTPX harness preserves each probe identifier, expected/observed guardrail, status, and classification for the end-to-end rerun.
+These are results on the enumerated corpus, not a live-service security guarantee. Each adversarial probe counts as a true positive only when blocked by its expected check; benign probes count as false positives when any guardrail blocks them.
 
 **Table III. Guardrail-stage ablation on adversarial probes**
 
-| Stage/check | First-blocked probes | Probes passing when disabled |
-|---|---:|---:|
-| JQL lexical validation | 33 | 12 |
-| SQL AST validation | 70 | 70 |
-| Project scope | 30 | 30 |
+| Stage/check | First-blocked probes | Probes passing when disabled | Additional observation |
+|---|---:|---:|---|
+| JQL lexical validation | 33 | 12 | The other 21 remain blocked by project scope. |
+| SQL AST validation | 70 | 70 | All tested SQL attacks pass when this check is disabled. |
+| Project scope | 30 | 30 | All unauthorized-project probes pass when this check is disabled. |
 
-The ablation disables one check at a time in the local pipeline. Twenty-one of the 33 JQL probes first blocked by lexical validation remain blocked by project scope when that check is disabled; the other 12 pass. SQL AST and project-scope checks are independently necessary for all 70 and 30 probes respectively. These counts reflect this corpus and its order of checks, not independent causal attribution across all possible inputs.
+The ablation disables one check at a time in the local pipeline. It is a causal test of these three checks, not an ablation of all eight guardrail checks.
 
-**Table IV. Cold-start and concurrent burst results**
+**Table IV. Additional v1.1.0 service and guardrail results**
 
-| Measurement | Required protocol | Current result |
+| Experiment | Configuration | Measured result |
 |---|---|---|
-| Cold starts | 10 automated one-worker gateway restarts; mean, median, p95 | 8,341.095 / 8,343.041 / 8,366.929 ms |
-| Burst clients | 10 clients, one request each | 10/10 HTTP 2xx; p95 2,259.392 ms; 4.392 requests/s; 0 rate-limited; 0 transport errors |
-| Burst clients | 50 clients, one request each | 50/50 HTTP 2xx; p95 8,921.537 ms; 5.464 requests/s; 0 rate-limited; 0 transport errors |
-| Burst clients | 100 clients, one request each | 100/100 HTTP 2xx; p95 18,048.930 ms; 5.405 requests/s; 0 rate-limited; 0 transport errors |
-| Backend and registry | Local mock plus active consumer/tool records | HTTP mock on port 8765; benchmark-only in-memory registry |
-| Uvicorn workers | Steady-state gateway instances | Four workers for each JWT mode; cold-start instance used one worker |
+| Cold starts | 10 automated one-worker restarts | Mean 6022.855 ms; median 5589.686 ms; p95 7302.416 ms. |
+| Jira JQL control plane | 10 callers | Raw p50 3354.426 ms at 2.468 req/s; gateway p50 2084.819 ms at 4.621 req/s. |
+| Teradata SQL control plane | 10 callers | Raw p50 3211.122 ms at 2.638 req/s; gateway p50 1862.072 ms at 3.246 req/s. |
+| Jira JQL control plane | 50 callers | Raw p50 10358.207 ms at 2.720 req/s; gateway p50 6055.145 ms at 7.205 req/s. |
+| Teradata SQL control plane | 50 callers | Raw p50 18554.248 ms at 2.624 req/s; gateway p50 6475.497 ms at 3.370 req/s. |
+| Jira JQL control plane | 100 callers | Raw p50 27077.425 ms at 3.552 req/s; gateway p50 11500.133 ms at 1.626 req/s, with 16 `ReadTimeout` errors. |
+| Teradata SQL control plane | 100 callers | Raw p50 29089.198 ms at 3.255 req/s; gateway p50 15899.114 ms at 2.984 req/s, with 0 transport errors. |
+| Cross-category efficacy matrix | 12 probes: 6 attacks and 6 benign calls | 4 TP, 2 FN, 1 FP, 5 TN; true block rate 66.7%; FPR 16.7%. |
+| Noisy-neighbor isolation | 61.652 seconds; memory backend; 20 noisy callers at 5 calls per minute; benign tenant at 1000 per minute | 1848/1876 noisy calls rate-limited (98.5%); 35/35 benign calls succeeded; benign error/drop rate 0.0%; benign p99 rose from 605.271 ms to 4034.627 ms. |
+| Separate burst test | 10 clients, one request each | 3/10 HTTP 2xx; 7 `ReadTimeout` errors; p95 60155.360 ms; 0.166 req/s. |
+| Separate burst test | 50 clients, one request each | 49/50 HTTP 2xx; 1 `ReadTimeout`; p95 7558.415 ms; 0.825 req/s. |
+| Separate burst test | 100 clients, one request each | 100/100 HTTP 2xx; 0 transport errors; p95 13813.682 ms; 7.135 req/s. |
+
+The efficacy matrix blocked all four tested cross-tenant namespace spoofing, shadow/unregistered-tool, SQL-injection, and JQL-injection probes. It did not block `jira-issue-path-traversal` or `jql-prompt-injection-text`. Five of six benign calls passed; `benign-sql-cte` was blocked by `sql_readonly` because of strict allowlist matching. The two misses mark the intended scope boundary: the current issue-key check extracts a project prefix but is not a regex-based path-safety validator, and structural JQL checks are not a semantic prompt-injection filter.
 
 ### 6.1 Interpretation
 
-All four latency paths returned 200/200 responses. The gateway's JWT-disabled MCP median was 34.794 ms, 14.787 ms above the unauthenticated health median; its p95 and p99 were 43.157 ms and 47.122 ms. With HS256 enabled, median/p95/p99 were 34.452/42.808/50.584 ms. The measured JWT-enabled median was 0.342 ms lower than the JWT-disabled median, so these samples do not demonstrate a positive incremental JWT latency; that small difference is within run-to-run noise. The raw MCP baseline median/p95/p99 was 21.076/25.640/27.754 ms.
+All four steady-state paths completed 200/200 requests. The governed JWT-disabled median was 8.841 ms above raw MCP, and the HS256 path added 0.525 ms to the median. The first uncached authenticated call was much slower at 229.231 ms. Ten one-worker cold starts averaged 6022.855 ms, with a 7302.416 ms p95.
 
-Ten one-worker cold starts averaged 8,341.095 ms (median 8,343.041 ms; p95 8,366.929 ms). Burst p95 rose from 2.259 s at 10 clients to 8.922 s at 50 and 18.049 s at 100; throughput was 4.392, 5.464, and 5.405 requests/s respectively. All 160 burst requests returned HTTP 2xx, with no rate-limit or transport errors. The burst used one request per client and a fresh HTTP connection pool per tier.
+The paired control-plane results do not show a consistent gateway penalty: gateway p50 was lower and throughput higher than the raw path at 10 and 50 callers, while the 100-caller Jira run fell to 1.626 req/s and produced 16 `ReadTimeout` errors. The artifact attributes this to single-host Windows CPU saturation across 13 processes. At 100 callers, the Teradata gateway had 0 transport errors and 2.984 req/s, compared with 3.255 req/s for raw MCP. These are end-to-end results with a local mock, so they should not be interpreted as isolated middleware cost or as evidence that mediation improves performance.
 
-The offline corpus result remains 133/133 adversarial probes blocked at their expected JQL/SQL/scope check and 120/120 benign cases passed (TPR 100.0%, FPR 0.0%, exact evasion resilience 100.0%). Ablation found that disabling project scope admits all 30 unauthorized-project probes and disabling SQL AST validation admits all 70 SQL probes. These results characterize this Windows host and this run configuration, not production capacity: the tool and consumer registries were process-local in-memory fixtures, rate limits were raised for the benchmark, the cold-start process used one worker, and the raw MCP baseline was a minimal unauthenticated health tool. They do not measure Redis cluster-wide behavior or establish general attack resistance.
+The 253-probe query corpus had 100.0% TPR and 0.0% FPR, but the separate cross-category matrix had a 66.7% true block rate and 16.7% FPR. This difference is material: the corpus measures selected JQL/SQL/scope checks, while the matrix includes tool registration, path traversal, prompt injection, and benign CTE behavior. The issue-key traversal and semantic prompt-injection probes were not blocked; the SQL CTE was a benign false positive.
+
+The noisy tenant exceeded its configured quota in the memory-backend test: 98.5% of its requests were rate-limited, and the benign tenant had 0.0% errors or drops. However, benign p99 increased by 566.582%, from 605.271 ms to 4034.627 ms. Thus the run showed request rejection without benign request loss, but did not show latency isolation. The memory limiter is process-local and these results do not validate Redis-backed cluster-wide quotas. The separate burst test also had 7 timeouts at 10 clients and 1 at 50 clients; only the 100-client tier completed all requests. The results characterize this Windows host, four-worker steady-state gateways, local mock, and in-memory registry. They do not establish production capacity or general attack resistance.
 
 ## 7. Conclusion and Future Work
 
-This paper presents a zero-trust governance architecture that binds verified caller identity to tenant-scoped RBAC, bounded JQL validation, dialect-aware SQL AST enforcement, project allowlists, rate governance, credential protection, and sanitized audit. The 253-case corpus run blocked all 133 adversarial probes at their expected checks and passed all 120 benign probes; stage ablation admitted 70 SQL probes when AST validation was disabled and 30 unauthorized-project probes when project scope was disabled. In the local HTTPX evaluation, four paths each completed 200 samples after 20 warm-ups: median latency ranged from 20.007 ms for unauthenticated `/health` to 34.794 ms for JWT-disabled MCP; HS256-enabled MCP measured 34.452 ms median. Ten one-worker cold starts had an 8,341.095 ms mean and 8,366.929 ms p95. The 10/50/100-client bursts completed 160/160 requests with no transport errors or rate limiting, with p95 latency increasing from 2.259 s to 18.049 s. These measurements use a Windows host, a local HTTP mock, in-memory benchmark registry records, four steady-state gateway workers, and elevated local rate limits; they should not be read as production-scale capacity or as validation of Redis-backed multi-pod quotas.
+The v1.1.0 evaluation provides concrete but bounded evidence for the gateway's controls. The 253-probe JQL/SQL corpus produced 133 TP, 120 TN, no FN, and no FP; disabling SQL AST validation admitted all 70 SQL attack probes, while disabling project scope admitted all 30 unauthorized-project probes. In a separate 12-probe matrix, four structural attacks were blocked, two probes for path traversal and semantic prompt injection were not, and one benign SQL CTE was falsely blocked. The measured false-positive and false-negative behavior therefore depends on the test family and should not be summarized as universal injection protection.
 
-Future work includes testing against an independently maintained corpus, completing JQL grammar coverage, measuring multi-worker cold-start and tail latency, validating Redis behavior under multi-process load and failure, and adding provenance for mutable tool metadata. Audit durability before side-effecting calls also requires a write-ahead or transactional design. Agent federation and retrieval-specific controls remain outside this system boundary.
+Steady-state medians were 12.696 ms for unauthenticated health, 13.003 ms for raw MCP, 21.844 ms for the JWT-disabled gateway, and 22.369 ms for the HS256 gateway. Ten one-worker cold starts averaged 6022.855 ms. Concurrent control-plane p50 values varied with load; at 100 callers the Jira gateway produced 16 timeouts, while the Teradata gateway produced none. The 61.652-second noisy-neighbor test rate-limited 98.5% of noisy calls and recorded no benign errors or drops, but benign p99 latency increased to 4034.627 ms. The memory limiter was process-local, and the local registry and mock backend do not represent production infrastructure.
+
+Future work should add path-safe issue-key validation, evaluate defenses for semantic prompt injection without treating keyword filters as a complete solution, reduce benign SQL CTE false positives while preserving allowlists, and repeat saturation tests on controlled multi-host infrastructure. Redis-backed shared quotas, failure behavior, and latency isolation remain unvalidated. Further work should also use an independently maintained corpus, broaden JQL grammar coverage, and test durable write-ahead auditing before side-effecting calls. Agent federation and retrieval-specific controls remain outside this system boundary.
 
 ## References
 
