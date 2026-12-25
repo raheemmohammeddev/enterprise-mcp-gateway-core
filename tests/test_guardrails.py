@@ -247,6 +247,19 @@ class TestSqlReadOnly:
         sql = "WITH cte_data AS (SELECT 1 AS value) SELECT value FROM cte_data"
         assert validate_sql_readonly("snowflake_read_query", sql) is None
 
+    def test_teradata_cte_output_alias_is_query_local(self):
+        sql = "WITH sample_cte AS (SELECT 1 AS value) SELECT value FROM sample_cte"
+        assert validate_sql_readonly("teradata_read_query", sql) is None
+
+    def test_cte_output_alias_does_not_bypass_physical_column_allowlist(self):
+        sql = (
+            "WITH cte_data AS (SELECT id AS secret FROM employees) "
+            "SELECT secret FROM employees"
+        )
+        result = validate_sql_readonly("teradata_read_query", sql)
+        assert result is not None
+        assert result["guardrail"] == "sql_readonly"
+
     @pytest.mark.parametrize(
         "sql",
         [
@@ -290,6 +303,17 @@ class TestProjectScope:
         assert result is not None
         assert result["guardrail"] == "project_scope"
         assert "OTHER" in result["message"]
+
+    @pytest.mark.parametrize(
+        "issue_key",
+        ["../../admin/../secrets", "PROJ-1/../secrets", "proj-1", "PROJ-no-number"],
+    )
+    def test_invalid_issue_key_format_blocks_even_with_wildcard(self, issue_key):
+        result = check_project_scope(
+            "jira_get_issue_details", ["*"], issue_key=issue_key
+        )
+        assert result is not None
+        assert result["guardrail"] == "project_scope"
 
     def test_jql_project_extraction(self):
         result = check_project_scope(

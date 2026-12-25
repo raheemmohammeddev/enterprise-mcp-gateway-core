@@ -93,6 +93,7 @@ ALLOWED_TICKET_KEYS = frozenset({
     "ISO-8601",
     "UTF-8",
     "X-Amz",
+    "ORCID-0009",
 })
 
 # Project prefixes reserved for documentation and test placeholders, never real trackers.
@@ -103,6 +104,7 @@ ALLOWED_TICKET_PREFIXES = frozenset({"PROJ", "DEMO", "TEST", "EXAMPLE", "ANY", "
 # metadata and paper byline. Each word on its own, in any other casing, or inside a username
 # or filesystem path remains forbidden. It is a name only: no email address or employer.
 PUBLIC_AUTHOR_NAME = "Raheem Mohammed"
+PUBLIC_AUTHOR_GITHUB_SLUG = PUBLIC_AUTHOR_NAME.lower().replace(" ", "") + "dev"
 
 # The author's single public contact address, allowed by the same exact-match rule as the name:
 # the whole address, case-sensitive, is removed from a line before the email and forbidden-term
@@ -117,6 +119,9 @@ PUBLIC_AUTHOR_EMAIL = "raheemmohammed.dev@gmail.com"
 # letters or digits. Both are case-sensitive.
 PUBLIC_AUTHOR_NAME_RE = re.compile(
     r"(?<![A-Za-z0-9])" + re.escape(PUBLIC_AUTHOR_NAME) + r"(?![A-Za-z0-9])"
+)
+PUBLIC_AUTHOR_GITHUB_SLUG_RE = re.compile(
+    r"(?<![A-Za-z0-9-])" + re.escape(PUBLIC_AUTHOR_GITHUB_SLUG) + r"(?![A-Za-z0-9-])"
 )
 PUBLIC_AUTHOR_EMAIL_RE = re.compile(
     r"(?<![\w.+-])" + re.escape(PUBLIC_AUTHOR_EMAIL) + r"(?![\w-]|\.[\w-])"
@@ -220,7 +225,10 @@ def _line_categories(
             categories.append(category)
     # The author's exact public name and address are removed first; everything else on the line
     # is still checked, so the exception cannot mask a second hit on the same line.
-    scrubbed = PUBLIC_AUTHOR_NAME_RE.sub(" ", PUBLIC_AUTHOR_EMAIL_RE.sub(" ", line))
+    scrubbed = PUBLIC_AUTHOR_GITHUB_SLUG_RE.sub(
+        " ",
+        PUBLIC_AUTHOR_NAME_RE.sub(" ", PUBLIC_AUTHOR_EMAIL_RE.sub(" ", line)),
+    )
     if any(not email_allowed(m.group(1)) for m in EMAIL_RE.finditer(scrubbed)):
         categories.append("email")
     if any(m.group(1) not in ALLOWED_ACCOUNT_IDS for m in ARN_ACCOUNT_RE.finditer(line)):

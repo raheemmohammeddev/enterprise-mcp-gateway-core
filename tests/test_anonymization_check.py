@@ -100,15 +100,21 @@ class TestForbiddenTerms:
         assert _categories(f"Author: {name.lower()}") == ["forbidden-term"]
         assert _categories(f"Author: {name.upper()}") == ["forbidden-term"]
 
+    def test_public_author_github_slug_allowed_only_as_exact_slug(self):
+        slug = gate.PUBLIC_AUTHOR_GITHUB_SLUG
+        assert _categories(f"https://github.com/{slug}/repo") == []
+        assert "forbidden-term" in _categories(f"https://github.com/{slug}x/repo")
+
     def test_public_author_name_does_not_mask_other_hits_on_the_line(self):
         name = gate.PUBLIC_AUTHOR_NAME
         first = name.split()[0]
         assert _categories(f"{name} and also {first}") == ["forbidden-term"]
 
-    def test_username_forms_still_forbidden(self):
+    def test_public_github_slug_allowed_but_extended_username_is_flagged(self):
         first, last = gate.PUBLIC_AUTHOR_NAME.lower().split()
         assert _categories(f"user r{last}") == ["forbidden-term"]
-        assert _categories(f"github.com/{first}{last}dev/repo") == ["forbidden-term"]
+        assert _categories(f"github.com/{first}{last}dev/repo") == []
+        assert _categories(f"github.com/{first}{last}devx/repo") == ["forbidden-term"]
 
     def test_public_author_email_allowed(self):
         email = gate.PUBLIC_AUTHOR_EMAIL
@@ -220,7 +226,7 @@ class TestRegexCategories:
         assert _categories("issue_key='PROJ-123', OTHER-456 and ANY-123") == []
 
     def test_standard_identifiers_allowed(self):
-        assert _categories("AES-256-GCM, SHA-256, RFC-7519 and ISO-8601") == []
+        assert _categories("AES-256-GCM, SHA-256, RFC-7519, ISO-8601 and ORCID-0009") == []
 
     def test_one_finding_per_category_per_line(self):
         sample = ("ABC" + "-1234 ") * 3

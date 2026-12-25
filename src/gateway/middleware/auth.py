@@ -317,7 +317,7 @@ class AuthMiddleware:
         3. API Key authentication from X-MCP-API-Key header. An unregistered
            key is always a 401 - there is no prefix-based passthrough
         3b. No credential at all is a 401 - there is no anonymous access
-        4. JWT validation for service consumers (when JWT_AUTH_ENABLED=true)
+        4. JWT validation for Mode 1 service consumers (enabled and required by default)
         5. Header extraction for identity fields
         6. Credential resolution (Jira PAT and backend-specific credentials)
         7. CallerIdentity construction and ContextVar storage

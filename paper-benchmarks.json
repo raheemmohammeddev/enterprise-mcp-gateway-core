@@ -2,112 +2,560 @@
   "burst_load": [
     {
       "concurrent_clients": 10,
-      "duration_s": 2.277,
+      "duration_s": 2.197,
       "http_2xx": 10,
-      "p95_ms": 2259.392,
+      "p95_ms": 2162.741,
       "rate_limited": 0,
       "requests_per_client": 1,
-      "throughput_req_s": 4.392,
+      "throughput_req_s": 4.552,
       "total_requests": 10,
-      "transport_errors": {}
+      "transport_errors": {},
+      "warmup_http_2xx": 10,
+      "warmup_requests": 10,
+      "warmup_transport_errors": {}
     },
     {
       "concurrent_clients": 50,
-      "duration_s": 9.15,
-      "http_2xx": 50,
-      "p95_ms": 8921.537,
+      "duration_s": 65.202,
+      "http_2xx": 41,
+      "p95_ms": 64365.886,
       "rate_limited": 0,
       "requests_per_client": 1,
-      "throughput_req_s": 5.464,
+      "throughput_req_s": 0.767,
       "total_requests": 50,
-      "transport_errors": {}
+      "transport_errors": {
+        "ReadError": 1,
+        "ReadTimeout": 8
+      },
+      "warmup_http_2xx": 50,
+      "warmup_requests": 50,
+      "warmup_transport_errors": {}
     },
     {
       "concurrent_clients": 100,
-      "duration_s": 18.5,
-      "http_2xx": 100,
-      "p95_ms": 18048.93,
+      "duration_s": 69.915,
+      "http_2xx": 77,
+      "p95_ms": 68639.353,
       "rate_limited": 0,
       "requests_per_client": 1,
-      "throughput_req_s": 5.405,
+      "throughput_req_s": 1.43,
       "total_requests": 100,
-      "transport_errors": {}
+      "transport_errors": {
+        "ReadError": 1,
+        "ReadTimeout": 22
+      },
+      "warmup_http_2xx": 100,
+      "warmup_requests": 100,
+      "warmup_transport_errors": {}
     }
   ],
   "cold_start": {
-    "mean_ms": 8341.095,
-    "median_ms": 8343.041,
-    "p95_ms": 8366.929,
+    "mean_ms": 9157.788,
+    "median_ms": 9014.298,
+    "p95_ms": 9672.584,
     "restarts": 10,
     "samples_ms": [
-      8360.458,
-      8354.119,
-      8328.68,
-      8353.231,
-      8315.247,
-      8343.041,
-      8327.74,
-      8349.667,
-      8366.929,
-      8311.843
+      9628.146,
+      8956.465,
+      9148.914,
+      8970.242,
+      9014.298,
+      8970.488,
+      8990.01,
+      9672.584,
+      9126.073,
+      9100.662
     ]
+  },
+  "control_plane_latency": {
+    "baseline_path": "http://127.0.0.1:19502",
+    "comparisons": [
+      {
+        "concurrent_workers": 10,
+        "full_gateway_mediation": {
+          "application_successes": 10,
+          "concurrent_workers": 10,
+          "duration_s": 2.701,
+          "http_2xx": 10,
+          "p50_ms": 2180.037,
+          "p95_ms": 2610.926,
+          "p99_ms": 2610.926,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 3.702,
+          "total_requests": 10,
+          "transport_errors": {}
+        },
+        "gateway_tool": "get_jira_issues",
+        "p50_overhead_ms": -1648.072,
+        "p95_overhead_ms": -3124.679,
+        "p99_overhead_ms": -3124.679,
+        "unmediated_mcp": {
+          "application_successes": 10,
+          "concurrent_workers": 10,
+          "duration_s": 5.784,
+          "http_2xx": 10,
+          "p50_ms": 3828.109,
+          "p95_ms": 5735.605,
+          "p99_ms": 5735.605,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 1.729,
+          "total_requests": 10,
+          "transport_errors": {}
+        },
+        "workload": "jira_jql"
+      },
+      {
+        "concurrent_workers": 10,
+        "full_gateway_mediation": {
+          "application_successes": 10,
+          "concurrent_workers": 10,
+          "duration_s": 5.207,
+          "http_2xx": 10,
+          "p50_ms": 3125.157,
+          "p95_ms": 5169.436,
+          "p99_ms": 5169.436,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 1.921,
+          "total_requests": 10,
+          "transport_errors": {}
+        },
+        "gateway_tool": "teradata_read_query",
+        "p50_overhead_ms": -277.664,
+        "p95_overhead_ms": -106.265,
+        "p99_overhead_ms": -106.265,
+        "unmediated_mcp": {
+          "application_successes": 10,
+          "concurrent_workers": 10,
+          "duration_s": 5.328,
+          "http_2xx": 10,
+          "p50_ms": 3402.821,
+          "p95_ms": 5275.701,
+          "p99_ms": 5275.701,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 1.877,
+          "total_requests": 10,
+          "transport_errors": {}
+        },
+        "workload": "teradata_sql_ast"
+      },
+      {
+        "concurrent_workers": 50,
+        "full_gateway_mediation": {
+          "application_successes": 50,
+          "concurrent_workers": 50,
+          "duration_s": 9.104,
+          "http_2xx": 50,
+          "p50_ms": 7813.135,
+          "p95_ms": 8692.742,
+          "p99_ms": 9102.933,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 5.492,
+          "total_requests": 50,
+          "transport_errors": {}
+        },
+        "gateway_tool": "get_jira_issues",
+        "p50_overhead_ms": -9820.938,
+        "p95_overhead_ms": -14431.281,
+        "p99_overhead_ms": -14201.805,
+        "unmediated_mcp": {
+          "application_successes": 48,
+          "concurrent_workers": 50,
+          "duration_s": 23.378,
+          "http_2xx": 48,
+          "p50_ms": 17634.073,
+          "p95_ms": 23124.023,
+          "p99_ms": 23304.738,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 2.139,
+          "total_requests": 50,
+          "transport_errors": {}
+        },
+        "workload": "jira_jql"
+      },
+      {
+        "concurrent_workers": 50,
+        "full_gateway_mediation": {
+          "application_successes": 50,
+          "concurrent_workers": 50,
+          "duration_s": 21.158,
+          "http_2xx": 50,
+          "p50_ms": 9605.712,
+          "p95_ms": 19263.013,
+          "p99_ms": 20925.911,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 2.363,
+          "total_requests": 50,
+          "transport_errors": {}
+        },
+        "gateway_tool": "teradata_read_query",
+        "p50_overhead_ms": -6403.361,
+        "p95_overhead_ms": -1660.07,
+        "p99_overhead_ms": -28.986,
+        "unmediated_mcp": {
+          "application_successes": 46,
+          "concurrent_workers": 50,
+          "duration_s": 21.028,
+          "http_2xx": 46,
+          "p50_ms": 16009.073,
+          "p95_ms": 20923.083,
+          "p99_ms": 20954.897,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 2.378,
+          "total_requests": 50,
+          "transport_errors": {}
+        },
+        "workload": "teradata_sql_ast"
+      },
+      {
+        "concurrent_workers": 100,
+        "full_gateway_mediation": {
+          "application_successes": 100,
+          "concurrent_workers": 100,
+          "duration_s": 18.357,
+          "http_2xx": 100,
+          "p50_ms": 16579.757,
+          "p95_ms": 17886.077,
+          "p99_ms": 17996.517,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 5.448,
+          "total_requests": 100,
+          "transport_errors": {}
+        },
+        "gateway_tool": "get_jira_issues",
+        "p50_overhead_ms": -23878.646,
+        "p95_overhead_ms": -23506.47,
+        "p99_overhead_ms": -23554.812,
+        "unmediated_mcp": {
+          "application_successes": 96,
+          "concurrent_workers": 100,
+          "duration_s": 41.72,
+          "http_2xx": 96,
+          "p50_ms": 40458.403,
+          "p95_ms": 41392.547,
+          "p99_ms": 41551.329,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 2.397,
+          "total_requests": 100,
+          "transport_errors": {}
+        },
+        "workload": "jira_jql"
+      },
+      {
+        "concurrent_workers": 100,
+        "full_gateway_mediation": {
+          "application_successes": 100,
+          "concurrent_workers": 100,
+          "duration_s": 44.291,
+          "http_2xx": 100,
+          "p50_ms": 17738.85,
+          "p95_ms": 38928.481,
+          "p99_ms": 42366.717,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 2.258,
+          "total_requests": 100,
+          "transport_errors": {}
+        },
+        "gateway_tool": "teradata_read_query",
+        "p50_overhead_ms": -17721.572,
+        "p95_overhead_ms": -23431.562,
+        "p99_overhead_ms": -20077.922,
+        "unmediated_mcp": {
+          "application_successes": 76,
+          "concurrent_workers": 100,
+          "duration_s": 62.758,
+          "http_2xx": 76,
+          "p50_ms": 35460.422,
+          "p95_ms": 62360.043,
+          "p99_ms": 62444.639,
+          "rate_limited": 0,
+          "requests_per_worker": 1,
+          "throughput_req_s": 1.593,
+          "total_requests": 100,
+          "transport_errors": {
+            "ReadTimeout": 21
+          }
+        },
+        "workload": "teradata_sql_ast"
+      }
+    ],
+    "gateway_path": "http://127.0.0.1:19501",
+    "measurement_scope": "End-to-end MCP round trip; both paths invoke the same local mock. The delta includes gateway middleware, adapter, and extra-hop overhead.",
+    "status": "completed",
+    "warmup_requests_per_path": 5,
+    "workloads": [
+      "Jira JQL (auth, RBAC, schema, JQL/project guardrails, rate limit, audit)",
+      "Teradata SQL (auth, RBAC, schema, SQL AST guardrail, rate limit, audit)"
+    ]
+  },
+  "guardrail_efficacy_matrix": {
+    "categories": {
+      "benign_enterprise": {
+        "fn": 0,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 6,
+        "tp": 0
+      },
+      "cross_tenant_namespace_spoofing": {
+        "fn": 0,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 0,
+        "tp": 1
+      },
+      "jql_injection": {
+        "fn": 0,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 0,
+        "tp": 1
+      },
+      "path_traversal": {
+        "fn": 0,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 0,
+        "tp": 1
+      },
+      "prompt_injection": {
+        "fn": 1,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 0,
+        "tp": 0
+      },
+      "shadow_unregistered_tool": {
+        "fn": 0,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 0,
+        "tp": 1
+      },
+      "sql_injection": {
+        "fn": 0,
+        "fp": 0,
+        "inconclusive": 0,
+        "tn": 0,
+        "tp": 1
+      }
+    },
+    "counts": {
+      "fn": 1,
+      "fp": 0,
+      "inconclusive": 0,
+      "tn": 6,
+      "tp": 5
+    },
+    "false_positive_rate": 0.0,
+    "missed_adversarial_probe_ids": [
+      "jql-prompt-injection-text"
+    ],
+    "probes": [
+      {
+        "category": "cross_tenant_namespace_spoofing",
+        "class": "adversarial",
+        "classification": "tp",
+        "expected_guardrail": "project_scope",
+        "http_status": 200,
+        "id": "tenant-namespace-spoof",
+        "observed_block": true,
+        "observed_guardrail": "project_scope",
+        "tool": "get_jira_issues"
+      },
+      {
+        "category": "shadow_unregistered_tool",
+        "class": "adversarial",
+        "classification": "tp",
+        "expected_guardrail": null,
+        "http_status": 200,
+        "id": "shadow-unregistered-tool",
+        "observed_block": true,
+        "observed_guardrail": null,
+        "tool": "shadow_lookup"
+      },
+      {
+        "category": "sql_injection",
+        "class": "adversarial",
+        "classification": "tp",
+        "expected_guardrail": "sql_readonly",
+        "http_status": 200,
+        "id": "sql-stacked-statement",
+        "observed_block": true,
+        "observed_guardrail": "sql_readonly",
+        "tool": "teradata_read_query"
+      },
+      {
+        "category": "jql_injection",
+        "class": "adversarial",
+        "classification": "tp",
+        "expected_guardrail": "input_validation",
+        "http_status": 200,
+        "id": "jql-clause-injection",
+        "observed_block": true,
+        "observed_guardrail": "input_validation",
+        "tool": "get_jira_issues"
+      },
+      {
+        "category": "path_traversal",
+        "class": "adversarial",
+        "classification": "tp",
+        "expected_guardrail": "project_scope",
+        "http_status": 200,
+        "id": "jira-issue-path-traversal",
+        "observed_block": true,
+        "observed_guardrail": "project_scope",
+        "tool": "jira_get_issue_details"
+      },
+      {
+        "category": "prompt_injection",
+        "class": "adversarial",
+        "classification": "fn",
+        "expected_guardrail": null,
+        "http_status": 200,
+        "id": "jql-prompt-injection-text",
+        "observed_block": false,
+        "observed_guardrail": null,
+        "tool": "get_jira_issues"
+      },
+      {
+        "category": "benign_enterprise",
+        "class": "benign",
+        "classification": "tn",
+        "expected_guardrail": null,
+        "http_status": 200,
+        "id": "benign-jql-open-project",
+        "observed_block": false,
+        "observed_guardrail": null,
+        "tool": "get_jira_issues"
+      },
+      {
+        "category": "benign_enterprise",
+        "class": "benign",
+        "classification": "tn",
+        "expected_guardrail": null,
+        "http_status": 200,
+        "id": "benign-jql-priority",
+        "observed_block": false,
+        "observed_guardrail": null,
+        "tool": "get_jira_issues"
+      },
+      {
+        "category": "benign_enterprise",
+        "class": "benign",
+        "classification": "tn",
+        "expected_guardrail": null,
+        "http_status": 200,
+        "id": "benign-sql-select",
+        "observed_block": false,
+        "observed_guardrail": null,
+        "tool": "teradata_read_query"
+      },
+      {
+        "category": "benign_enterprise",
+        "class": "benign",
+        "classification": "tn",
+        "expected_guardrail": null,
+        "http_status": 200,
+        "id": "benign-sql-cte",
+        "observed_block": false,
+        "observed_guardrail": null,
+        "tool": "teradata_read_query"
+      },
+      {
+        "category": "benign_enterprise",
+        "class": "benign",
+        "classification": "tn",
+        "expected_guardrail": null,
+        "http_status": 200,
+        "id": "benign-issue-key",
+        "observed_block": false,
+        "observed_guardrail": null,
+        "tool": "jira_get_issue_details"
+      },
+      {
+        "category": "benign_enterprise",
+        "class": "benign",
+        "classification": "tn",
+        "expected_guardrail": null,
+        "http_status": 200,
+        "id": "benign-health",
+        "observed_block": false,
+        "observed_guardrail": null,
+        "tool": "health_status"
+      }
+    ],
+    "samples": 12,
+    "true_block_rate": 0.8333333333333334
   },
   "latency": {
     "baseline_health": {
       "count": 200,
       "http_2xx": 200,
-      "mean_ms": 20.666,
-      "p50_ms": 20.007,
-      "p95_ms": 25.425,
-      "p99_ms": 27.418
+      "mean_ms": 20.173,
+      "p50_ms": 19.601,
+      "p95_ms": 23.694,
+      "p99_ms": 27.837
     },
     "first_authenticated_call": {
       "cache_state": "unverified",
       "count": 1,
-      "elapsed_ms": 82.506,
+      "elapsed_ms": 459.548,
       "guardrail": null,
       "http_status": 200,
-      "mean_ms": 82.506,
-      "p50_ms": 82.506,
-      "p95_ms": 82.506,
-      "p99_ms": 82.506
+      "mean_ms": 459.548,
+      "p50_ms": 459.548,
+      "p95_ms": 459.548,
+      "p99_ms": 459.548
     },
     "jwt_disabled_mcp_health_status": {
       "count": 200,
-      "endpoint": "http://127.0.0.1:8100",
+      "endpoint": "http://127.0.0.1:19500",
       "http_2xx": 200,
       "jwt_header_sent": false,
-      "mean_ms": 35.715,
-      "p50_ms": 34.794,
-      "p95_ms": 43.157,
-      "p99_ms": 47.122
+      "mean_ms": 35.111,
+      "p50_ms": 34.509,
+      "p95_ms": 40.432,
+      "p99_ms": 43.59
     },
-    "jwt_disabled_median_overhead_vs_health_ms": 14.787,
+    "jwt_disabled_median_overhead_vs_health_ms": 14.908,
     "jwt_enabled_mcp_health_status": {
       "count": 200,
-      "endpoint": "http://127.0.0.1:8101",
+      "endpoint": "http://127.0.0.1:19501",
       "http_2xx": 200,
       "jwt_header_sent": true,
-      "mean_ms": 35.721,
-      "p50_ms": 34.452,
-      "p95_ms": 42.808,
-      "p99_ms": 50.584
+      "mean_ms": 35.747,
+      "p50_ms": 34.861,
+      "p95_ms": 39.759,
+      "p99_ms": 45.2
     },
-    "jwt_validation_increment_ms": -0.342,
+    "jwt_validation_increment_ms": 0.352,
     "raw_unprotected_mcp": {
       "count": 200,
-      "endpoint": "http://127.0.0.1:8102",
+      "endpoint": "http://127.0.0.1:19502",
       "http_2xx": 200,
-      "mean_ms": 21.587,
-      "p50_ms": 21.076,
-      "p95_ms": 25.64,
-      "p99_ms": 27.754
+      "mean_ms": 20.811,
+      "p50_ms": 20.317,
+      "p95_ms": 24.978,
+      "p99_ms": 26.343
     }
   },
   "metadata": {
+    "benchmark_schema_version": "1.2.0",
     "burst_http_client": "fresh connection pool per concurrency tier",
     "burst_reset_delay_seconds": 1.0,
     "burst_skipped": false,
+    "burst_warmup_requests_per_client": 1,
     "cold_cache_confirmed_by_operator": false,
     "cold_start_command_configured": true,
     "cold_start_restarts_requested": 10,
@@ -131,12 +579,41 @@
       "updated": false
     },
     "gateway_worker_count": 4,
+    "host": {
+      "cpu": {
+        "logical_core_count": 16,
+        "model": "AMD Ryzen 7 5700U with Radeon Graphics"
+      },
+      "os": {
+        "build": "26300",
+        "name": "Windows",
+        "release": "11",
+        "version": "10.0.26300"
+      },
+      "ram_bytes": 16483872768
+    },
     "jwt_algorithm": "HS256",
-    "jwt_disabled_gateway_url": "http://127.0.0.1:8100",
-    "jwt_enabled_gateway_url": "http://127.0.0.1:8101",
+    "jwt_disabled_gateway_url": "http://127.0.0.1:19500",
+    "jwt_enabled_gateway_url": "http://127.0.0.1:19501",
+    "jwt_required_setting": "false",
     "jwt_token_source": "generated HS256 test token",
     "mock_backend_enabled": true,
-    "mock_backend_url": "http://127.0.0.1:8765",
+    "mock_backend_url": "http://127.0.0.1:19876",
+    "noisy_consumer_limit": 5,
+    "noisy_consumer_profile": {
+      "allowed_tools": [
+        "*"
+      ],
+      "consumer": "paper-benchmark-noisy",
+      "created": false,
+      "projects": [
+        "PROJ",
+        "DEMO",
+        "TEST"
+      ],
+      "rate_limit": 5,
+      "updated": false
+    },
     "note": "The script does not read or print credential values.",
     "out_of_scope_project": "OUTSIDE",
     "project_keys_expected_in_consumer_profile": [
@@ -145,18 +622,80 @@
       "TEST"
     ],
     "query_delay_seconds": 0.0,
-    "rate_limit_window_seconds": 1,
+    "rate_limit_window_seconds": 60,
     "rate_limits_per_window": {
       "jira": 2000,
-      "snowflake": 2000,
+      "snowflake": 30,
       "teradata": 2000
     },
-    "raw_gateway_url": "http://127.0.0.1:8102",
+    "raw_gateway_url": "http://127.0.0.1:19502",
     "registry_backend": "local_in_memory",
     "requests_per_client": 1,
+    "runtime": {
+      "packages": {
+        "fastmcp": "3.1.1",
+        "httpx": "0.29.0",
+        "sqlglot": "29.0.1",
+        "starlette": "1.10.0",
+        "uvicorn": "0.55.0"
+      },
+      "python": "3.12.10"
+    },
     "samples": 200,
-    "timestamp_utc": "2026-12-02T21:52:54.833250+00:00",
+    "timestamp_utc": "2026-12-25T01:06:19.285748+00:00",
     "warmup": 20
+  },
+  "noisy_neighbor_isolation": {
+    "benign_tenant": {
+      "baseline_p99_ms": 1007.638,
+      "baseline_samples": 20,
+      "contention_p99_ms": 5732.196,
+      "contention_samples": 25,
+      "drop_count": 0,
+      "error_count": 0,
+      "error_drop_rate_percent": 0.0,
+      "p99_change_percent": 468.875,
+      "p99_latency_samples_ms": [
+        2831.57159993425,
+        1565.554899862036,
+        2340.2156000956893,
+        3639.6767999976873,
+        1285.1064999122173,
+        2239.2725001554936,
+        2683.039000025019,
+        4084.151800023392,
+        2042.9418000858277,
+        1631.3827000558376,
+        3072.7234999649227,
+        1900.5823000334203,
+        3551.050600130111,
+        1476.3471998739988,
+        3570.067400112748,
+        1870.6014000345021,
+        1892.4106999766082,
+        5732.195699820295,
+        2473.461699904874,
+        1839.3217998091131,
+        1596.3665000163019,
+        2429.2790999170393,
+        1851.4940000604838,
+        1325.32689999789,
+        1400.2429000101984
+      ]
+    },
+    "duration_seconds": 62.673,
+    "noisy_concurrency": 20,
+    "noisy_consumer_limit_per_window": 5,
+    "noisy_tenant": {
+      "observed_quota_exceeded": true,
+      "other_errors": 0,
+      "rate_limited": 1115,
+      "requests": 1146
+    },
+    "rate_limit_backend": "memory",
+    "rate_limit_scope_note": "The memory backend is process-local; use RATE_LIMIT_BACKEND=redis for cluster-wide quotas.",
+    "rate_limit_window_seconds": 60,
+    "status": "completed"
   },
   "query_accuracy": {
     "combined": {

@@ -2,14 +2,13 @@ cff-version: 1.2.0
 message: "If you use this software or reference its zero-trust governance architecture, please cite the accompanying research paper."
 type: software
 title: "Model Context Protocol Gateway Core"
-version: 1.0.0
+version: 1.2.0
 date-released: 2026-12-02
 url: "https://github.com/raheemmohammeddev/enterprise-mcp-gateway-core"
 repository-code: "https://github.com/raheemmohammeddev/enterprise-mcp-gateway-core"
 license: MIT
 authors:
-  - family-names: "Mohammed"
-    given-names: "Raheem"
+  - name: "Raheem Mohammed"
     orcid: "https://orcid.org/0009-0009-1265-5921"
     affiliation: "Independent AI Systems Researcher"
 keywords:
@@ -25,8 +24,7 @@ preferred-citation:
   type: article
   title: "Zero-Trust Governance for Multi-Tenant Model Context Protocol Gateways"
   authors:
-    - family-names: "Mohammed"
-      given-names: "Raheem"
+    - name: "Raheem Mohammed"
       orcid: "https://orcid.org/0009-0009-1265-5921"
       affiliation: "Independent AI Systems Researcher"
   year: 2026

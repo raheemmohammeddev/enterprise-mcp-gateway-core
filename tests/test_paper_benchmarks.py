@@ -17,6 +17,7 @@ from run_paper_benchmarks import (
     _build_jql_cases,
     _build_sql_cases,
     _ensure_benchmark_consumer,
+    _host_runtime_metadata,
     _offline_query_accuracy,
     _parse_args,
     _render_markdown_summary,
@@ -52,6 +53,24 @@ def test_generated_jwt_uses_configured_hs256_secret(monkeypatch):
 
     assert source == "generated HS256 test token"
     assert claims["sub"] == "paper-benchmark"
+
+
+def test_host_runtime_metadata_records_required_runtime_and_hardware_fields():
+    metadata = _host_runtime_metadata()
+
+    assert metadata["host"]["os"]["name"]
+    assert metadata["host"]["cpu"]["model"]
+    assert metadata["host"]["cpu"]["logical_core_count"] > 0
+    assert metadata["host"]["ram_bytes"] > 0
+    assert metadata["runtime"]["python"]
+    assert set(metadata["runtime"]["packages"]) == {
+        "starlette",
+        "uvicorn",
+        "fastmcp",
+        "sqlglot",
+        "httpx",
+    }
+    assert all(metadata["runtime"]["packages"].values())
 
 
 def test_profile_is_created_with_scoped_permissions(monkeypatch):
@@ -271,6 +290,11 @@ def test_guardrail_efficacy_matrix_counts_protocol_blocks_and_uncovered_classes(
             payload = {"guardrail": "project_scope"}
         elif name == "get_jira_issues" and ";" in arguments.get("jql", ""):
             payload = {"guardrail": "input_validation"}
+        elif (
+            name == "jira_get_issue_details"
+            and arguments.get("issue_key") != "PROJ-1"
+        ):
+            payload = {"guardrail": "project_scope"}
         elif name == "teradata_read_query" and ";" in arguments.get("sql", ""):
             payload = {"guardrail": "sql_readonly"}
         else:
@@ -280,14 +304,13 @@ def test_guardrail_efficacy_matrix_counts_protocol_blocks_and_uncovered_classes(
     monkeypatch.setattr(benchmark, "tool_call", fake_tool_call)
     result = asyncio.run(benchmark.guardrail_efficacy_matrix("OUTSIDE"))
 
-    assert result["counts"]["tp"] == 4
-    assert result["counts"]["fn"] == 2
+    assert result["counts"]["tp"] == 5
+    assert result["counts"]["fn"] == 1
     assert result["counts"]["fp"] == 0
     assert result["counts"]["tn"] == 6
-    assert result["true_block_rate"] == pytest.approx(4 / 6)
+    assert result["true_block_rate"] == pytest.approx(5 / 6)
     assert result["false_positive_rate"] == 0
     assert set(result["missed_adversarial_probe_ids"]) == {
-        "jira-issue-path-traversal",
         "jql-prompt-injection-text",
     }
 
@@ -344,6 +367,9 @@ def test_burst_records_transport_errors_instead_of_aborting(monkeypatch):
     assert result["total_requests"] == 3
     assert result["http_2xx"] == 0
     assert result["transport_errors"] == {"ReadError": 3}
+    assert result["warmup_requests"] == 3
+    assert result["warmup_http_2xx"] == 0
+    assert result["warmup_transport_errors"] == {"ReadError": 3}
 
 
 def test_offline_corpus_reports_full_counts_and_stage_ablation():

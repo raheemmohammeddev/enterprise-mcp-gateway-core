@@ -16,7 +16,7 @@ A Starlette and FastMCP gateway for governed access to Jira, Neo4j, Teradata, an
 |---|---|
 | MCP tools | 14: health, Jira (4), Neo4j (3), Teradata (3), Snowflake (3) |
 | Backend interfaces | Jira REST API, Neo4j, Teradata, Snowflake; gateway REST endpoints |
-| Authentication | API key with optional/required JWT, signed IDE token, loopback-only legacy mode |
+| Authentication | API key with JWT required by default, signed IDE token, loopback-only legacy mode |
 | Authorization | Consumer tool lists, project scopes, and write-group checks |
 | Query validation | Bounded JQL lexical validation and `sqlglot` AST allowlist checks for Teradata and Snowflake |
 | Rate limiting | Per-consumer and per-tool-group sliding windows (in-memory or atomic Redis sorted-set backend) |
@@ -67,7 +67,7 @@ The local Compose stack includes the gateway, MongoDB, and Redis. Jira and Terad
 
 ## Authentication
 
-Mode 1 uses `X-MCP-API-Key` and, when configured for the consumer type, `Authorization: Bearer <JWT>`. Verified claims override header-declared identity. Mode 2 accepts a gateway-signed token from an IDE client. Mode 3 is an explicit local-development exception requiring disabled IDE RBAC, an opt-in flag, and an unproxied loopback connection.
+Mode 1 requires `X-MCP-API-Key` and `Authorization: Bearer <JWT>` by default for every service consumer. Verified claims override header-declared identity. Set `JWT_REQUIRED=false` only for local development or isolated tests to allow API-key-only requests; set `JWT_REQUIRED_CONSUMER_TYPES` to retain requirements for selected consumer types during that opt-out. JWT validation remains enabled by default. Mode 2 accepts a gateway-signed token from an IDE client. Mode 3 is an explicit local-development exception requiring disabled IDE RBAC, an opt-in flag, and an unproxied loopback connection.
 
 JWT validation requires a configured issuer. When audience verification is enabled, an audience must also be configured. Algorithm lists must use one signing-key family.
 
@@ -77,7 +77,7 @@ The default write groups are `mcp-admins` and `mcp-developers`. Example role nam
 
 ## Guardrails and Limits
 
-The guardrail pipeline enforces seven stages and eight concrete checks: tool availability, tool authorization, user write authorization, write attribution, separate JQL and SQL validation checks, project scope, and write throttling. Warehouse SQL checks parse Teradata and Snowflake syntax via `sqlglot`, permit one `SELECT` or `WITH` statement, reject blocked DDL/DML keywords and semicolons, and enforce configured table and column allowlists (`SQL_ALLOWED_TABLES` and `SQL_ALLOWED_IDENTIFIERS`). JQL checks use a bounded lexical validator and verify every positive project equality and `IN` list clause against authorized project scopes; backend permissions remain required.
+The guardrail pipeline enforces seven stages and eight concrete checks: tool authorization runs before tool availability, followed by user write authorization, write attribution, separate JQL and SQL validation checks, project scope, and write throttling. Warehouse SQL checks parse Teradata and Snowflake syntax via `sqlglot`, permit one `SELECT` or `WITH` statement, recognize query-local CTE aliases, reject blocked DDL/DML keywords and semicolons, and strictly enforce physical table and column allowlists (`SQL_ALLOWED_TABLES` and `SQL_ALLOWED_IDENTIFIERS`). Jira issue keys must match the strict project-key and numeric-suffix format. JQL checks use a bounded lexical validator and verify every positive project equality and `IN` list clause against authorized project scopes. Structural validation does not detect semantic prompt injection; backend permissions remain required.
 
 Tool availability fails closed by default (`TOOL_REGISTRY_FAIL_CLOSED=true`) when a tool is absent from or unverifiable in the registry. Rate counters default to exact in-process sliding windows (`RATE_LIMIT_BACKEND=memory`) or can share state across replicas using an atomic Redis sorted-set backend (`RATE_LIMIT_BACKEND=redis`). Audit persistence supports configurable availability-first or strict (`STRICT_AUDIT_MODE=true`) enforcement.
 
@@ -89,7 +89,9 @@ Tool availability fails closed by default (`TOOL_REGISTRY_FAIL_CLOSED=true`) whe
 | `DOCDB_HOST` | `localhost` | Document database host |
 | `DOCDB_DATABASE` | `ENTERPRISE_MCP_GATEWAY` | Database name |
 | `DOCDB_TLS_ENABLED` | `true` | TLS verification; disable only for local plaintext MongoDB |
-| `JWT_AUTH_ENABLED` | `false` | Enable service-consumer JWT validation |
+| `JWT_AUTH_ENABLED` | `true` | Enable service-consumer JWT validation |
+| `JWT_REQUIRED` | `true` | Require a bearer JWT for all Mode 1 service consumers; set `false` only for local development or isolated tests |
+| `JWT_REQUIRED_CONSUMER_TYPES` | empty | Additional consumer types that require JWT when `JWT_REQUIRED=false` |
 | `JWT_SECRET` | empty | JWT signing and verification secret |
 | `JWT_ISSUER` | empty | Required expected issuer |
 | `JWT_AUDIENCE` | empty | Expected audience when `JWT_VERIFY_AUD=true` |
@@ -119,7 +121,7 @@ Tool availability fails closed by default (`TOOL_REGISTRY_FAIL_CLOSED=true`) whe
 
 ## Benchmarking
 
-The benchmark harness defaults to 200 steady-state samples after 20 warm-ups, builds 123 JQL and 130 SQL probes, computes TP/FN/FP/TN and stage ablation, and supports a local HTTP mock. Existing stage ablation attributes JQL input validation, SQL AST validation, and project-scope enforcement; it is not a causal ablation of all eight guardrail checks. End-to-end runs also compare unmediated and fully mediated JQL/SQL calls at concurrent tiers, run a categorized guardrail efficacy matrix, and measure dual-tenant contention for 60 seconds. A local-registry gateway needs separate API keys for the benign and noisy tenants; generate both before starting the gateway workers so each worker seeds the same isolated records:
+The benchmark harness defaults to 200 steady-state samples after 20 warm-ups, builds 123 JQL and 130 SQL probes, computes TP/FN/FP/TN and stage ablation, and supports a local HTTP mock. It captures OS/build, CPU, core count, RAM, Python, and exact benchmark dependency versions in `paper-benchmarks.json`. Existing stage ablation attributes JQL input validation, SQL AST validation, and project-scope enforcement; it is not a causal ablation of all eight guardrail checks. End-to-end runs also compare unmediated and fully mediated JQL/SQL calls at concurrent tiers, run a categorized guardrail efficacy matrix, warm up each burst tier before measurement, and measure dual-tenant contention for 60 seconds. The path-traversal probe is expected to be blocked by issue-key syntax validation; semantic prompt injection remains an explicit scope boundary. A local-registry gateway needs separate API keys for the benign and noisy tenants; generate both before starting the gateway workers so each worker seeds the same isolated records:
 
 ```powershell
 $env:MCP_BENCHMARK_LOCAL_REGISTRY = "true"
@@ -138,7 +140,7 @@ An offline validator-only run needs no database or gateway:
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_paper_benchmarks.py `
   --offline-guardrails `
-  --json-out benchmarks/results_v1.1.0.json
+  --json-out paper-benchmarks.json
 ```
 
 `--json-out` writes sorted-key JSON and, by default, a same-basename Markdown summary. Override the latter with `--markdown-out`.
@@ -154,7 +156,7 @@ Run the raw MCP baseline from the same local mock backend with:
 
 It forwards Jira and Teradata tool calls directly to the mock without gateway middleware.
 
-Use separate gateway instances for the JWT-disabled and JWT-enabled paths. Start each measured gateway with the worker count you intend to report (for example `--workers 4`); the app CLI and Uvicorn factory mode support multiple workers. Configure the JWT instance with `JWT_AUTH_ENABLED=true`, `JWT_ALGORITHMS=HS256`, and `JWT_REQUIRED_CONSUMER_TYPES=rest-api`.
+Use separate gateway instances for the JWT-disabled and JWT-enabled paths. Start each measured gateway with the worker count you intend to report (for example `--workers 4`); the app CLI and Uvicorn factory mode support multiple workers. Configure the JWT-disabled instance with the explicit local-benchmark opt-out `JWT_REQUIRED=false`. Configure the JWT instance with `JWT_AUTH_ENABLED=true`, `JWT_REQUIRED=true`, `JWT_ALGORITHMS=HS256`, and the required issuer and audience.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_paper_benchmarks.py `
@@ -172,8 +174,8 @@ Use separate gateway instances for the JWT-disabled and JWT-enabled paths. Start
   --burst-reset-delay 1 `
   --timeout 60 `
   --mock-backend `
-  --json-out benchmarks/results_v1.1.0.json `
-  --markdown-out benchmarks/results_v1.1.0.md `
+  --json-out paper-benchmarks.json `
+  --markdown-out paper-benchmarks.md `
   --cold-start-command .\.venv\Scripts\python.exe -m uvicorn benchmarks.local_benchmark_apps:gateway_app --factory --host 127.0.0.1 --port 8103 --workers 1
 ```
 
@@ -184,8 +186,8 @@ The cold-start command option consumes the remainder of the command line, so kee
 Architecture, threat model, and empirical evaluation details are documented in [docs/Gateway_MCP_Technical_Paper.md](docs/Gateway_MCP_Technical_Paper.md) and published on [Zenodo](https://doi.org/10.5281/zenodo.24765692) and [SSRN](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7779238). If you reference this architecture or benchmark suite, please cite:
 
 ```bibtex
-@misc{mohammed2026zerotrustmcp,
-  author       = {Mohammed, Raheem},
+@misc{zerotrustgateway2026,
+  author       = {Raheem Mohammed},
   title        = {Zero-Trust Governance for Multi-Tenant Model Context Protocol Gateways},
   year         = {2026},
   month        = dec,

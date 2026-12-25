@@ -1,0 +1,15 @@
+%%{init: {"flowchart": {"diagramPadding": 48, "htmlLabels": true}}}%%
+flowchart LR
+    Client["Client: AI Agent / Kiro IDE"]
+    Auth["Pure-ASGI AuthMiddleware<br/>Mode 1: API key + JWT (required by default)<br/>Mode 2: Kiro RBAC token<br/>Mode 3: loopback legacy"]
+    Guard["Guardrail Pipeline<br/>1. Tool authorization<br/>2. Tool active<br/>3. User write authorization<br/>4. Write attribution<br/>5a. JQL validation<br/>5b. SQL validation<br/>6. Project scope<br/>7. Write rate limit"]
+    Rate["Two-Layer Sliding Window<br/>Consumer + tool group"]
+    Backend["Backend Dispatcher<br/>Jira / Neo4j / Teradata / Snowflake<br/>REST and backend APIs"]
+    Audit["Sanitized Audit Sinks<br/>Jira activity<br/>Generic tool activity<br/>Kiro access events"]
+    Store["DocumentDB"]
+    Credential["Stored credential"]
+    KMS["AWS KMS envelope encryption<br/>AES-256-GCM data key"]
+
+    Client --> Auth --> Guard --> Rate --> Backend
+    Backend --> Audit --> Store
+    Credential <--> KMS

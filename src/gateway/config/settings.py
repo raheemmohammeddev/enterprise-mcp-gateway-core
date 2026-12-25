@@ -89,7 +89,8 @@ REDIS_ENABLED: bool = _bool("REDIS_ENABLED", True)
 # ======================================================================
 # JWT Authentication
 # ======================================================================
-JWT_AUTH_ENABLED: bool = _bool("JWT_AUTH_ENABLED", False)
+JWT_AUTH_ENABLED: bool = _bool("JWT_AUTH_ENABLED", True)
+JWT_REQUIRED: bool = _bool("JWT_REQUIRED", True)
 JWT_SECRET: str = os.getenv("JWT_SECRET", "")
 # Single key family only. Mixing HMAC and RSA algorithms in one accept-list
 # enables algorithm-confusion attacks; there is no JWKS/kid support here.
@@ -102,7 +103,7 @@ JWT_CLAIM_USER_ID: str = os.getenv("JWT_CLAIM_USER_ID", "sAMAccountName,sub")
 JWT_CLAIM_USERNAME: str = os.getenv("JWT_CLAIM_USERNAME", "preferred_username,name")
 JWT_CLAIM_EMAIL: str = os.getenv("JWT_CLAIM_EMAIL", "email")
 JWT_CLAIM_GROUPS: str = os.getenv("JWT_CLAIM_GROUPS", "groups,roles")
-JWT_REQUIRED_CONSUMER_TYPES: list[str] = _list("JWT_REQUIRED_CONSUMER_TYPES", "ai-agent")
+JWT_REQUIRED_CONSUMER_TYPES: list[str] = _list("JWT_REQUIRED_CONSUMER_TYPES")
 
 # ======================================================================
 # Kiro RBAC (Gateway-signed tokens for IDE consumers)

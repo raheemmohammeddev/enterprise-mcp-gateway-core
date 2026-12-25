@@ -50,5 +50,6 @@ credentials.json
 *.pem
 *.key
 docs/*.pdf
+!docs/fig1_architecture.pdf
 # Workflow artifacts (never commit)
 .agents/

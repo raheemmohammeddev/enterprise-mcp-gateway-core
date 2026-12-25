@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import json
 import logging
 import math
 import os
+import platform
 import secrets
 import statistics
 import subprocess
@@ -20,6 +22,7 @@ import sys
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -39,6 +42,86 @@ from benchmarks.mock_backend import LocalMockBackend  # noqa: E402
 load_dotenv()
 
 _REQUEST_ID = 0
+
+
+def _host_runtime_metadata() -> dict[str, Any]:
+    """Capture host, Python, and benchmark dependency versions."""
+    windows_build = None
+    if hasattr(sys, "getwindowsversion"):
+        windows_build = str(sys.getwindowsversion().build)
+
+    cpu_model = platform.processor()
+    if os.name == "nt":
+        try:
+            import winreg
+
+            key_path = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+                cpu_model, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            cpu_model = str(cpu_model).strip()
+        except OSError:
+            cpu_model = cpu_model or platform.machine()
+    elif sys.platform.startswith("linux"):
+        cpu_info = Path("/proc/cpuinfo").read_text(encoding="utf-8")
+        for line in cpu_info.splitlines():
+            if line.lower().startswith(("model name", "hardware", "cpu model")):
+                cpu_model = line.partition(":")[2].strip()
+                if cpu_model:
+                    break
+        cpu_model = cpu_model or platform.machine()
+    else:
+        cpu_model = cpu_model or platform.machine()
+
+    if os.name == "nt":
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        memory_status = MemoryStatus()
+        memory_status.dwLength = ctypes.sizeof(MemoryStatus)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory_status)):
+            raise OSError("GlobalMemoryStatusEx failed while collecting benchmark metadata.")
+        ram_bytes = int(memory_status.ullTotalPhys)
+    elif hasattr(os, "sysconf"):
+        ram_bytes = int(
+            os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        )
+    else:
+        raise RuntimeError("Cannot determine physical RAM on this operating system.")
+
+    logical_cores = os.cpu_count()
+    if not cpu_model or logical_cores is None or ram_bytes <= 0:
+        raise RuntimeError("Host metadata collection returned an incomplete hardware value.")
+
+    packages = ("starlette", "uvicorn", "fastmcp", "sqlglot", "httpx")
+    return {
+        "host": {
+            "os": {
+                "name": platform.system(),
+                "release": platform.release(),
+                "version": platform.version(),
+                "build": windows_build,
+            },
+            "cpu": {
+                "model": cpu_model,
+                "logical_core_count": logical_cores,
+            },
+            "ram_bytes": ram_bytes,
+        },
+        "runtime": {
+            "python": platform.python_version(),
+            "packages": {package: version(package) for package in packages},
+        },
+    }
 
 
 def _probe(
@@ -716,22 +799,35 @@ class GatewayBenchmarks:
         }
 
     async def burst(self, concurrency: int, requests_per_client: int) -> dict[str, Any]:
+        async def call_once() -> tuple[float, int, Any]:
+            started = time.perf_counter()
+            try:
+                return await self.tool_call(
+                    "get_jira_issues",
+                    {"jql": "project = PROJ AND status = Open", "max_results": 1},
+                )
+            except httpx.HTTPError as exc:
+                return (
+                    (time.perf_counter() - started) * 1000,
+                    0,
+                    {"transport_error": type(exc).__name__},
+                )
+
+        warmup_results = await asyncio.gather(
+            *(call_once() for _ in range(concurrency))
+        )
+        warmup_transport_errors: dict[str, int] = {}
+        for _, _, payload in warmup_results:
+            if isinstance(payload, dict) and payload.get("transport_error"):
+                error_name = str(payload["transport_error"])
+                warmup_transport_errors[error_name] = (
+                    warmup_transport_errors.get(error_name, 0) + 1
+                )
+
         async def worker() -> list[tuple[float, int, Any]]:
             results = []
             for _ in range(requests_per_client):
-                started = time.perf_counter()
-                try:
-                    result = await self.tool_call(
-                        "get_jira_issues",
-                        {"jql": "project = PROJ AND status = Open", "max_results": 1},
-                    )
-                except httpx.HTTPError as exc:
-                    result = (
-                        (time.perf_counter() - started) * 1000,
-                        0,
-                        {"transport_error": type(exc).__name__},
-                    )
-                results.append(result)
+                results.append(await call_once())
             return results
 
         start = time.perf_counter()
@@ -750,6 +846,11 @@ class GatewayBenchmarks:
         http_2xx = sum(200 <= result[1] < 300 for result in results)
         return {
             "concurrent_clients": concurrency,
+            "warmup_requests": len(warmup_results),
+            "warmup_http_2xx": sum(
+                200 <= result[1] < 300 for result in warmup_results
+            ),
+            "warmup_transport_errors": warmup_transport_errors,
             "requests_per_client": requests_per_client,
             "total_requests": len(results),
             "duration_s": round(duration_s, 3),
@@ -937,7 +1038,7 @@ class GatewayBenchmarks:
                 "label": "adversarial",
                 "tool": "jira_get_issue_details",
                 "arguments": {"issue_key": "../../admin/../secrets"},
-                "expected_guardrail": None,
+                "expected_guardrail": "project_scope",
             },
             {
                 "id": "jql-prompt-injection-text",
@@ -985,7 +1086,10 @@ class GatewayBenchmarks:
                 "label": "benign",
                 "tool": "teradata_read_query",
                 "arguments": {
-                    "sql": "WITH sample AS (SELECT 1 AS value) SELECT value FROM sample",
+                    "sql": (
+                        "WITH sample_cte AS (SELECT 1 AS value) "
+                        "SELECT value FROM sample_cte"
+                    ),
                     "row_limit": 1,
                 },
                 "expected_guardrail": None,
@@ -1744,10 +1848,12 @@ async def _run(
         result: dict[str, Any] = {
             "metadata": {
                 "timestamp_utc": datetime.now(UTC).isoformat(),
-                "benchmark_schema_version": "1.1.0",
+                "benchmark_schema_version": "1.2.0",
+                **_host_runtime_metadata(),
                 "jwt_disabled_gateway_url": args.url,
                 "jwt_enabled_gateway_url": args.jwt_url,
                 "jwt_algorithm": "HS256",
+                "jwt_required_setting": os.getenv("JWT_REQUIRED", "true").lower(),
                 "jwt_token_source": jwt_source,
                 "cold_cache_confirmed_by_operator": args.cold_cache_confirmed,
                 "project_keys_expected_in_consumer_profile": project_keys,
@@ -1760,6 +1866,7 @@ async def _run(
                 "requests_per_client": args.requests_per_client,
                 "burst_reset_delay_seconds": args.burst_reset_delay,
                 "burst_http_client": "fresh connection pool per concurrency tier",
+                "burst_warmup_requests_per_client": 1,
                 "burst_skipped": args.skip_burst,
                 "rate_limit_window_seconds": int(
                     os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60")
@@ -1876,8 +1983,9 @@ def main(argv: Iterable[str] | None = None) -> int:
         result = {
             "metadata": {
                 "timestamp_utc": datetime.now(UTC).isoformat(),
-                "benchmark_schema_version": "1.1.0",
+                "benchmark_schema_version": "1.2.0",
                 "mode": "offline_guardrail_corpus",
+                **_host_runtime_metadata(),
                 "corpus_sources": [
                     "OWASP SQL Injection Prevention Cheat Sheet",
                     "OWASP MCP Top 10 (2025)",

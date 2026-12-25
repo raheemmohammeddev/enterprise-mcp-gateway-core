@@ -32,6 +32,7 @@ from gateway.config.settings import (
     JWT_CLAIM_USER_ID,
     JWT_CLAIM_USERNAME,
     JWT_ISSUER,
+    JWT_REQUIRED,
     JWT_REQUIRED_CONSUMER_TYPES,
     JWT_SECRET,
     JWT_VERIFY_AUD,
@@ -247,9 +248,9 @@ def validate_jwt_token(token: str) -> JWTClaims | None:
 def is_jwt_required_for_consumer(consumer_type: str) -> bool:
     """Check if a JWT bearer token is required for the given consumer type.
 
-    JWT is required only when JWT_AUTH_ENABLED=true AND the consumer type
-    is in JWT_REQUIRED_CONSUMER_TYPES. Kiro IDE, stdio, developer, and
-    rest-api consumers are excluded by default.
+    JWT is required for all Mode 1 consumers by default. JWT_REQUIRED=false
+    is the explicit local-development opt-out; JWT_REQUIRED_CONSUMER_TYPES
+    can still require tokens for selected consumer types in that mode.
 
     Args:
         consumer_type: The consumer's type string (e.g., 'ai-agent', 'kiro-ide').
@@ -257,6 +258,6 @@ def is_jwt_required_for_consumer(consumer_type: str) -> bool:
     Returns:
         True if a valid JWT must be presented.
     """
-    if not JWT_AUTH_ENABLED:
+    if not JWT_AUTH_ENABLED or consumer_type == "kiro-ide":
         return False
-    return consumer_type in JWT_REQUIRED_CONSUMER_TYPES
+    return JWT_REQUIRED or consumer_type in JWT_REQUIRED_CONSUMER_TYPES

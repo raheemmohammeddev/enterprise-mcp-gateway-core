@@ -36,6 +36,7 @@ import pytest
 from starlette.testclient import TestClient
 
 import gateway.middleware.auth as auth_module
+import gateway.security.jwt_validator as jwt_module
 from gateway.app import create_app
 from gateway.middleware.auth import AuthMiddleware, get_current_caller
 from gateway.security.consumer_registry import ConsumerProfile
@@ -177,6 +178,21 @@ class TestBypassRegressions:
 # ======================================================================
 
 class TestAuthorizedAccess:
+    def test_mode_one_requires_jwt_by_default(self, client_factory, monkeypatch):
+        monkeypatch.setattr(auth_module, "JWT_AUTH_ENABLED", True)
+        monkeypatch.setattr(jwt_module, "JWT_AUTH_ENABLED", True)
+        monkeypatch.setattr(jwt_module, "JWT_REQUIRED", True)
+        monkeypatch.setattr(jwt_module, "JWT_REQUIRED_CONSUMER_TYPES", [])
+
+        with client_factory() as client:
+            resp = client.post(
+                "/mcp",
+                json=_TOOLS_LIST,
+                headers={**_MCP_HEADERS, "X-MCP-API-Key": "test-key"},
+            )
+            assert resp.status_code == 401
+            assert resp.json()["error"]["data"]["error"] == "jwt_required"
+
     def test_configured_consumer_succeeds(self, client_factory):
         with client_factory() as client:
             resp = client.post(

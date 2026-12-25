@@ -34,6 +34,7 @@ from urllib.parse import unquote
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.scope import Scope, ScopeType, traverse_scope
 
 from gateway.config.settings import (
     GATEWAY_STDIO_TRUST_LOCAL,
@@ -73,6 +74,7 @@ _JQL_TOKEN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _JQL_PROJECT_KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,49}$")
+_JIRA_ISSUE_KEY = re.compile(r"^[A-Z][A-Z0-9_]+-[0-9]+$")
 _SQL_ENCODING_PATTERN = re.compile(r"%(?:[0-9a-fA-F]{2})|\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2})")
 
 # Per-consumer write rate tracking
@@ -479,12 +481,16 @@ def validate_sql_readonly(tool_name: str, sql: str) -> dict[str, Any] | None:
         for cte in statement.find_all(exp.CTE)
         if cte.alias_or_name
     }
-    cte_columns = {
-        projection.alias_or_name.casefold()
-        for cte in statement.find_all(exp.CTE)
-        for projection in cte.this.expressions
-        if projection.alias_or_name
-    }
+    cte_columns: set[str] = set()
+    for cte in statement.find_all(exp.CTE):
+        alias = cte.args.get("alias")
+        declared_columns = alias.args.get("columns", []) if alias else []
+        if declared_columns:
+            cte_columns.update(column.name.casefold() for column in declared_columns)
+        else:
+            cte_columns.update(
+                name.casefold() for name in getattr(cte.this, "named_selects", [])
+            )
     allowed_tables = {value.casefold() for value in SQL_ALLOWED_TABLES}
     for table in statement.find_all(exp.Table):
         parts = [part.name for part in table.parts if getattr(part, "name", None)]
@@ -497,17 +503,26 @@ def validate_sql_readonly(tool_name: str, sql: str) -> dict[str, Any] | None:
             return _sql_error(f"Table '{table_name}' is not in the SQL allowlist.")
 
     allowed_identifiers = {value.casefold() for value in SQL_ALLOWED_IDENTIFIERS}
-    for column in statement.find_all(exp.Column):
-        name = column.name.casefold()
-        qualifier = column.table.casefold()
-        if name == "*" or qualifier in cte_names or name in cte_columns:
-            continue
-        qualified_name = f"{qualifier}.{name}" if qualifier else name
-        if (
-            name not in allowed_identifiers
-            and qualified_name not in allowed_identifiers
-        ):
-            return _sql_error(f"Identifier '{qualified_name}' is not in the SQL allowlist.")
+    for scope in traverse_scope(statement):
+        cte_sources = {
+            name.casefold()
+            for name, source in scope.sources.items()
+            if isinstance(source, Scope) and source.scope_type == ScopeType.CTE
+        }
+        only_cte_sources = bool(scope.sources) and len(cte_sources) == len(scope.sources)
+        for column in scope.columns:
+            name = column.name.casefold()
+            qualifier = column.table.casefold()
+            if name == "*" or qualifier in cte_sources:
+                continue
+            if not qualifier and only_cte_sources and name in cte_columns:
+                continue
+            qualified_name = f"{qualifier}.{name}" if qualifier else name
+            if (
+                name not in allowed_identifiers
+                and qualified_name not in allowed_identifiers
+            ):
+                return _sql_error(f"Identifier '{qualified_name}' is not in the SQL allowlist.")
 
     return None
 
@@ -561,12 +576,20 @@ def check_project_scope(
     Returns:
         Error dict if unauthorized project access, None if OK.
     """
+    unauthorized: list[str] = []
+    if issue_key and (
+        not isinstance(issue_key, str) or not _JIRA_ISSUE_KEY.fullmatch(issue_key)
+    ):
+        return {
+            "error": "forbidden",
+            "guardrail": "project_scope",
+            "message": "Issue key does not match the permitted Jira issue-key format.",
+        }
+
     if "*" in projects:
         return None
 
-    # Extract project from issue key
-    unauthorized: list[str] = []
-    if issue_key and "-" in issue_key:
+    if issue_key:
         project = issue_key.split("-")[0].upper()
         if project and project not in [p.upper() for p in projects]:
             unauthorized.append(project)

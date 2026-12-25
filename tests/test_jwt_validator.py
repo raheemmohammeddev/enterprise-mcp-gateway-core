@@ -119,11 +119,29 @@ class TestValidateJwtToken:
 # ======================================================================
 
 class TestIsJwtRequired:
-    def test_disabled_returns_false(self):
-        """When JWT_AUTH_ENABLED=false, JWT is never required."""
-        # Default in test env is False
+    def test_disabled_returns_false(self, monkeypatch):
+        """When JWT validation is disabled, JWT is never required."""
+        monkeypatch.setattr(jwt_module, "JWT_AUTH_ENABLED", False)
         assert is_jwt_required_for_consumer("ai-agent") is False
         assert is_jwt_required_for_consumer("developer") is False
+
+    def test_required_by_default_for_mode_one_consumers(self, monkeypatch):
+        monkeypatch.setattr(jwt_module, "JWT_AUTH_ENABLED", True)
+        monkeypatch.setattr(jwt_module, "JWT_REQUIRED", True)
+        assert is_jwt_required_for_consumer("ai-agent") is True
+        assert is_jwt_required_for_consumer("rest-api") is True
+
+    def test_explicit_local_opt_out(self, monkeypatch):
+        monkeypatch.setattr(jwt_module, "JWT_AUTH_ENABLED", True)
+        monkeypatch.setattr(jwt_module, "JWT_REQUIRED", False)
+        monkeypatch.setattr(jwt_module, "JWT_REQUIRED_CONSUMER_TYPES", [])
+        assert is_jwt_required_for_consumer("rest-api") is False
+
+    def test_consumer_type_override_still_requires_jwt(self, monkeypatch):
+        monkeypatch.setattr(jwt_module, "JWT_AUTH_ENABLED", True)
+        monkeypatch.setattr(jwt_module, "JWT_REQUIRED", False)
+        monkeypatch.setattr(jwt_module, "JWT_REQUIRED_CONSUMER_TYPES", ["ai-agent"])
+        assert is_jwt_required_for_consumer("ai-agent") is True
 
     def test_kiro_ide_never_required(self):
         """kiro-ide consumers use gateway-signed tokens, not IdP JWTs."""

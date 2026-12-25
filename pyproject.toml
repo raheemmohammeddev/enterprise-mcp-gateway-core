@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "enterprise-mcp-gateway"
-version = "1.0.0"
+version = "1.2.0"
 description = "Multi-tenant Model Context Protocol gateway with scoped authorization, query guardrails, and backend adapters"
 readme = "README.md"
 requires-python = ">=3.11"
